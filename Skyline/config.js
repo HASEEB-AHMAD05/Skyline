@@ -46,4 +46,4 @@ export const WMO = {
   95: ['Thunderstorm', 'storm', 'storm'],
   96: ['Thunderstorm, hail', 'storm', 'storm'],
   99: ['Severe thunderstorm', 'storm', 'storm'],
-};
+};    haseeb
