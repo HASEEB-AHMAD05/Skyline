@@ -18,38 +18,32 @@ import {
 } from './weather.js';
 
 // ==========================================
-// DOM HELPERS
+// DOM UTILITIES
 // ==========================================
 
 const domCache = new Map();
 
-const $ = (id) => {
+function $(id) {
   if (!domCache.has(id)) {
     const element = document.getElementById(id);
 
     if (!element) {
-      throw new Error(`Element not found: ${id}`);
+      throw new Error(`Missing HTML element: ${id}`);
     }
 
     domCache.set(id, element);
   }
 
   return domCache.get(id);
-};
-
-// ==========================================
-// CONFIGURATION
-// ==========================================
+}
 
 const K = CONFIG.storageKeys;
 
 const MIN_QUERY = CONFIG.geocoding?.minQueryLength ?? 2;
+const DEBOUNCE_DELAY = CONFIG.suggestionDebounceMs ?? 300;
 
 const THEMES = CONFIG.validThemes ?? ['light', 'dark', 'system'];
-
 const UNITS = CONFIG.validUnits ?? ['c', 'f'];
-
-const DEBOUNCE_DELAY = CONFIG.suggestionDebounceMs ?? 300;
 
 // ==========================================
 // STORAGE
@@ -67,38 +61,51 @@ const store = {
   set(key, value) {
     try {
       localStorage.setItem(key, value);
+      return true;
     } catch {
       return false;
     }
-
-    return true;
   },
 };
 
 // ==========================================
-// SECURITY HELPERS
+// VALIDATION AND SECURITY
 // ==========================================
 
-const esc = (value) => {
-  return String(value ?? '').replace(/[&<>"']/g, (char) => ({
+function escapeHTML(value) {
+  return String(value ?? '').replace(/[&<>"']/g, char => ({
     '&': '&amp;',
     '<': '&lt;',
     '>': '&gt;',
     '"': '&quot;',
     "'": '&#39;',
   })[char]);
-};
+}
 
-const isValidPlace = (place) => {
-  return (
+function isValidPlace(place) {
+  return Boolean(
     place &&
     typeof place.name === 'string' &&
+    place.name.trim() &&
     Number.isFinite(place.latitude) &&
     Math.abs(place.latitude) <= 90 &&
     Number.isFinite(place.longitude) &&
     Math.abs(place.longitude) <= 180
   );
-};
+}
+
+function isValidWeather(data) {
+  return Boolean(
+    data &&
+    data.current &&
+    data.today &&
+    typeof data.current === 'object'
+  );
+}
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
 
 // ==========================================
 // APPLICATION STATE
@@ -126,6 +133,13 @@ const state = {
   clockTimer: null,
 };
 
+let retryFn = null;
+
+let searchController = null;
+let searchTimer = null;
+let suggestions = [];
+let activeIndex = -1;
+
 // ==========================================
 // THEME MANAGEMENT
 // ==========================================
@@ -135,45 +149,38 @@ const systemDark = window.matchMedia?.(
 );
 
 function resolveTheme(theme) {
-  if (theme === 'system') {
-    return systemDark?.matches ? 'dark' : 'light';
-  }
-
-  return theme;
+  return theme === 'system'
+    ? systemDark?.matches ? 'dark' : 'light'
+    : theme;
 }
 
 function applyTheme(theme) {
-  const actualTheme = resolveTheme(theme);
+  const actual = resolveTheme(theme);
 
-  document.documentElement.setAttribute(
-    'data-theme',
-    actualTheme
-  );
+  document.documentElement.dataset.theme = actual;
 
   $('themeBtn').setAttribute(
     'aria-pressed',
-    String(actualTheme === 'dark')
+    String(actual === 'dark')
   );
 }
 
 function toggleTheme() {
-  const currentTheme = resolveTheme(state.theme);
+  const next =
+    resolveTheme(state.theme) === 'dark'
+      ? 'light'
+      : 'dark';
 
-  const nextTheme =
-    currentTheme === 'dark' ? 'light' : 'dark';
+  state.theme = next;
 
-  state.theme = nextTheme;
+  applyTheme(next);
 
-  applyTheme(nextTheme);
-
-  store.set(K.theme, nextTheme);
+  store.set(K.theme, next);
 }
 
 // ==========================================
-// ERROR MANAGEMENT
+// ERROR HANDLING
 // ==========================================
-
-let retryFn = null;
 
 function showError(message, retry = null) {
   $('alertMsg').textContent = message;
@@ -187,26 +194,21 @@ function showError(message, retry = null) {
 
 function hideError() {
   $('alert').hidden = true;
-
   retryFn = null;
 }
 
 // ==========================================
-// LOADING MANAGEMENT
+// LOADING STATE
 // ==========================================
 
-function setLoading(isLoading) {
-  $('main').classList.toggle(
-    'is-loading',
-    isLoading
-  );
+function setLoading(loading) {
+  const main = $('main');
 
-  $('main').setAttribute(
-    'aria-busy',
-    String(isLoading)
-  );
+  main.classList.toggle('is-loading', loading);
 
-  if (isLoading && !state.data) {
+  main.setAttribute('aria-busy', String(loading));
+
+  if (loading && !state.data) {
     $('hourly').innerHTML = Array.from(
       { length: 8 },
       () => '<div class="hour skel-box"></div>'
@@ -220,30 +222,30 @@ function setLoading(isLoading) {
 }
 
 // ==========================================
-// WEATHER DATA LOADING
+// WEATHER API
 // ==========================================
 
 async function loadPlace(place) {
   if (!isValidPlace(place)) {
-    showError('Invalid location. Please select another city.');
+    showError('Please select a valid city.');
     return;
   }
 
-  const key = [
-    place.latitude.toFixed(2),
-    place.longitude.toFixed(2),
-  ].join(',');
+  const key =
+    `${place.latitude.toFixed(4)},${place.longitude.toFixed(4)}`;
 
-  if (key === state.loadingKey) {
+  if (
+    key === state.loadingKey &&
+    state.controller
+  ) {
     return;
   }
 
-  // Cancel previous request
   state.controller?.abort();
 
-  state.controller = new AbortController();
+  const controller = new AbortController();
 
-  const controller = state.controller;
+  state.controller = controller;
 
   const requestId = ++state.requestId;
 
@@ -259,17 +261,15 @@ async function loadPlace(place) {
       controller.signal
     );
 
-    // Ignore outdated requests
     if (requestId !== state.requestId) {
       return;
     }
 
-    if (!data || !data.current || !data.today) {
-      throw new Error('Invalid weather data received.');
+    if (!isValidWeather(data)) {
+      throw new Error('Weather service returned invalid data.');
     }
 
     state.place = place;
-
     state.data = data;
 
     store.set(K.place, JSON.stringify(place));
@@ -285,15 +285,13 @@ async function loadPlace(place) {
     }
 
     showError(
-      error.message ||
-      'Unable to load weather information. Please try again.',
+      error.message || 'Unable to load weather information.',
       () => loadPlace(place)
     );
 
   } finally {
     if (requestId === state.requestId) {
       state.loadingKey = null;
-
       state.controller = null;
 
       setLoading(false);
@@ -302,13 +300,13 @@ async function loadPlace(place) {
 }
 
 // ==========================================
-// HERO WEATHER SECTION
+// HERO SECTION
 // ==========================================
 
 function renderHero({ data, place, unit }) {
   const current = data.current;
 
-  const description = describe(
+  const weather = describe(
     current.code,
     current.isDay
   );
@@ -318,28 +316,21 @@ function renderHero({ data, place, unit }) {
     place.country,
   ].filter(Boolean).join(', ');
 
-  $('hero').dataset.sky = description.sky;
+  $('hero').dataset.sky = weather.sky;
 
-  $('hero').dataset.night = String(
-    !current.isDay
-  );
+  $('hero').dataset.night = String(!current.isDay);
 
-  $('heroIcon').innerHTML = description.icon;
+  $('heroIcon').innerHTML = weather.icon;
 
-  $('temp').textContent = fmtTemp(
-    current.temp,
-    unit
-  );
+  $('temp').textContent = fmtTemp(current.temp, unit);
 
-  $('cond').textContent = description.label;
+  $('cond').textContent = weather.label;
 
   $('feels').textContent =
     `Feels like ${fmtTemp(current.feels, unit)}`;
 
-  $('hilo').textContent = [
-    `H: ${fmtTemp(data.today.max, unit)}`,
-    `L: ${fmtTemp(data.today.min, unit)}`,
-  ].join('  ');
+  $('hilo').textContent =
+    `H: ${fmtTemp(data.today.max, unit)}  L: ${fmtTemp(data.today.min, unit)}`;
 
   document.title =
     `${fmtTemp(current.temp, unit)} ${place.name} — Skyline`;
@@ -359,7 +350,7 @@ function renderHighlights({ data, unit }) {
     current.humidity ?? dash;
 
   $('humidityBar').style.width =
-    `${current.humidity ?? 0}%`;
+    `${clamp(current.humidity ?? 0, 0, 100)}%`;
 
   $('humidityNote').textContent =
     current.humidity == null
@@ -371,13 +362,9 @@ function renderHighlights({ data, unit }) {
           : 'Comfortable';
 
   // Wind
-  const wind = fmtWind(
-    current.wind,
-    unit
-  );
+  const wind = fmtWind(current.wind, unit);
 
   $('wind').textContent = wind.v;
-
   $('windUnit').textContent = wind.u;
 
   $('windDir').textContent =
@@ -388,17 +375,14 @@ function renderHighlights({ data, unit }) {
   $('windArrow').style.transform =
     `rotate(${(current.windDir ?? 0) + 180}deg)`;
 
-  // UV Index
+  // UV
   $('uv').textContent =
-    current.uv == null
-      ? dash
-      : current.uv.toFixed(1);
+    current.uv == null ? dash : current.uv.toFixed(1);
 
   $('uvBar').style.width =
-    `${Math.min(100, ((current.uv ?? 0) / 11) * 100)}%`;
+    `${clamp((current.uv ?? 0) / 11 * 100, 0, 100)}%`;
 
-  $('uvNote').textContent =
-    uvLabel(current.uv);
+  $('uvNote').textContent = uvLabel(current.uv);
 
   // Visibility
   const visibility = fmtVisibility(
@@ -407,7 +391,6 @@ function renderHighlights({ data, unit }) {
   );
 
   $('vis').textContent = visibility.v;
-
   $('visUnit').textContent = visibility.u;
 
   $('visNote').textContent =
@@ -434,7 +417,7 @@ function renderHighlights({ data, unit }) {
           ? 'High'
           : 'Normal';
 
-  // Sunrise and sunset
+  // Sun information
   $('sunrise').textContent =
     fmtClock(data.today.sunrise, true);
 
@@ -447,32 +430,32 @@ function renderHighlights({ data, unit }) {
 // ==========================================
 
 function renderHourly({ data, unit }) {
-  const hourlyData = Array.isArray(data.hourly)
+  const hourly = Array.isArray(data.hourly)
     ? data.hourly
     : [];
 
-  $('hourly').innerHTML = hourlyData.map(
+  $('hourly').innerHTML = hourly.map(
     (hour, index) => {
 
-      const description = describe(
+      const weather = describe(
         hour.code,
         hour.isDay
       );
 
       const rain =
-        hour.rain != null && hour.rain > 0
+        Number.isFinite(hour.rain) && hour.rain > 0
           ? `${hour.rain}%`
           : '&nbsp;';
 
       return `
         <div class="hour ${index === 0 ? 'now' : ''}"
-             title="${esc(description.label)}">
+             title="${escapeHTML(weather.label)}">
 
           <span class="h-time">
             ${index === 0 ? 'Now' : fmtClock(hour.time)}
           </span>
 
-          ${description.icon}
+          ${weather.icon}
 
           <strong>
             ${fmtTemp(hour.temp, unit)}
@@ -495,53 +478,46 @@ function renderHourly({ data, unit }) {
 // ==========================================
 
 function renderDaily({ data, unit }) {
-  const dailyData = Array.isArray(data.daily)
+  const daily = Array.isArray(data.daily)
     ? data.daily
     : [];
 
-  const temperatures = dailyData
-    .flatMap(day => [
-      day.min,
-      day.max,
-    ])
+  const temperatures = daily
+    .flatMap(day => [day.min, day.max])
     .filter(Number.isFinite);
 
-  const low = temperatures.length
+  const lowest = temperatures.length
     ? Math.min(...temperatures)
     : 0;
 
-  const high = temperatures.length
+  const highest = temperatures.length
     ? Math.max(...temperatures)
     : 1;
 
-  const span = Math.max(1, high - low);
+  const range = Math.max(1, highest - lowest);
 
-  $('daily').innerHTML = dailyData.map(
+  $('daily').innerHTML = daily.map(
     (day, index) => {
 
-      const description = describe(
-        day.code,
-        true
-      );
+      const weather = describe(day.code, true);
 
-      const hasRange =
+      const validRange =
         Number.isFinite(day.min) &&
         Number.isFinite(day.max);
 
-      const width = hasRange
-        ? Math.max(
-            ((day.max - day.min) / span) * 100,
-            6
+      const width = validRange
+        ? clamp(
+            (day.max - day.min) / range * 100,
+            6,
+            100
           )
         : 6;
 
-      const left = hasRange
-        ? Math.max(
+      const left = validRange
+        ? clamp(
+            (day.min - lowest) / range * 100,
             0,
-            Math.min(
-              ((day.min - low) / span) * 100,
-              100 - width
-            )
+            100 - width
           )
         : 0;
 
@@ -550,18 +526,18 @@ function renderDaily({ data, unit }) {
 
           <div class="d-name">
             <strong>
-              ${esc(dayName(day.date, index))}
+              ${escapeHTML(dayName(day.date, index))}
             </strong>
 
             <small>
-              ${esc(shortDate(day.date))}
+              ${escapeHTML(shortDate(day.date))}
             </small>
           </div>
 
-          ${description.icon}
+          ${weather.icon}
 
           <span class="d-cond">
-            ${esc(description.label)}
+            ${escapeHTML(weather.label)}
           </span>
 
           <span class="d-min">
@@ -583,7 +559,7 @@ function renderDaily({ data, unit }) {
 }
 
 // ==========================================
-// MAIN RENDER FUNCTION
+// MAIN RENDER
 // ==========================================
 
 function render() {
@@ -592,29 +568,28 @@ function render() {
   }
 
   renderHero(state);
-
   renderHighlights(state);
-
   renderHourly(state);
-
   renderDaily(state);
 
   startClock();
 }
 
 // ==========================================
-// LOCAL DATE AND TIME
+// CITY CLOCK
 // ==========================================
 
 function tickClock() {
-  if (!state.data) {
-    return;
-  }
+  if (!state.data) return;
 
   try {
-    const now = new Date();
-
     const timezone = state.data.timezone;
+
+    if (!timezone) {
+      throw new Error('Timezone unavailable');
+    }
+
+    const now = new Date();
 
     const date = now.toLocaleDateString(
       'en-US',
@@ -635,8 +610,7 @@ function tickClock() {
       }
     );
 
-    $('datetime').textContent =
-      `${date} · ${time}`;
+    $('datetime').textContent = `${date} · ${time}`;
 
   } catch {
     $('datetime').textContent =
@@ -660,7 +634,6 @@ function startClock() {
 document.addEventListener(
   'visibilitychange',
   () => {
-
     if (document.hidden) {
       clearInterval(state.clockTimer);
     } else if (state.data) {
@@ -670,13 +643,11 @@ document.addEventListener(
 );
 
 // ==========================================
-// TEMPERATURE UNIT MANAGEMENT
+// TEMPERATURE UNIT
 // ==========================================
 
 function setUnit(unit) {
-  if (!UNITS.includes(unit)) {
-    return;
-  }
+  if (!UNITS.includes(unit)) return;
 
   state.unit = unit;
 
@@ -684,18 +655,13 @@ function setUnit(unit) {
 
   document.querySelectorAll('.seg-btn').forEach(
     button => {
+      const active = button.dataset.unit === unit;
 
-      const isActive =
-        button.dataset.unit === unit;
-
-      button.classList.toggle(
-        'active',
-        isActive
-      );
+      button.classList.toggle('active', active);
 
       button.setAttribute(
         'aria-pressed',
-        String(isActive)
+        String(active)
       );
     }
   );
@@ -704,13 +670,13 @@ function setUnit(unit) {
 }
 
 // ==========================================
-// USER LOCATION
+// GEOLOCATION
 // ==========================================
 
 function useMyLocation() {
   if (!navigator.geolocation) {
     showError(
-      'Your browser does not support location. Search for a city instead.'
+      'Your browser does not support location services.'
     );
 
     return;
@@ -718,25 +684,20 @@ function useMyLocation() {
 
   const button = $('locBtn');
 
-  if (button.classList.contains('busy')) {
-    return;
-  }
+  if (button.classList.contains('busy')) return;
 
   button.classList.add('busy');
 
   navigator.geolocation.getCurrentPosition(
 
     async position => {
-
-      const latitude = Number(
-        position.coords.latitude.toFixed(4)
-      );
-
-      const longitude = Number(
-        position.coords.longitude.toFixed(4)
-      );
-
       try {
+        const latitude =
+          Number(position.coords.latitude.toFixed(4));
+
+        const longitude =
+          Number(position.coords.longitude.toFixed(4));
+
         let place;
 
         try {
@@ -744,7 +705,6 @@ function useMyLocation() {
             latitude,
             longitude
           );
-
         } catch {
           place = {
             name: 'My location',
@@ -762,15 +722,12 @@ function useMyLocation() {
     },
 
     error => {
-
       button.classList.remove('busy');
 
       const messages = {
-        1: 'Location access was blocked. Allow it in browser settings or search for a city.',
-
-        2: 'Your location could not be determined. Please search for a city.',
-
-        3: 'Finding your location took too long. Please try again.',
+        1: 'Location permission denied. Check your browser settings.',
+        2: 'Your location could not be determined.',
+        3: 'Location request timed out. Please try again.',
       };
 
       showError(
@@ -788,51 +745,38 @@ function useMyLocation() {
 }
 
 // ==========================================
-// CITY SEARCH AND SUGGESTIONS
+// SEARCH ELEMENTS
 // ==========================================
 
-let suggestions = [];
-
-let activeIdx = -1;
-
-let searchCtl = null;
-
-let debounce = null;
-
 const list = $('suggestions');
-
 const input = $('searchInput');
 
 // ==========================================
-// CLOSE SUGGESTIONS
+// CLOSE SEARCH SUGGESTIONS
 // ==========================================
 
 function closeList() {
   list.hidden = true;
 
-  activeIdx = -1;
+  activeIndex = -1;
 
-  input.setAttribute(
-    'aria-expanded',
-    'false'
-  );
+  input.setAttribute('aria-expanded', 'false');
 
-  input.removeAttribute(
-    'aria-activedescendant'
-  );
+  input.removeAttribute('aria-activedescendant');
+
+  suggestions = [];
 }
 
 // ==========================================
-// DISPLAY SUGGESTIONS
+// DISPLAY SEARCH RESULTS
 // ==========================================
 
 function renderList(items, emptyMessage) {
   suggestions = items;
 
-  activeIdx = -1;
+  activeIndex = -1;
 
   list.innerHTML = items.length
-
     ? items.map((place, index) => {
 
         const location = [
@@ -847,27 +791,16 @@ function renderList(items, emptyMessage) {
             data-i="${index}"
             aria-selected="false"
           >
-
-            <strong>
-              ${esc(place.name)}
-            </strong>
-
-            <span>
-              ${esc(location)}
-            </span>
-
+            <strong>${escapeHTML(place.name)}</strong>
+            <span>${escapeHTML(location)}</span>
           </li>
         `;
       }).join('')
-
-    : `<li class="empty">${esc(emptyMessage)}</li>`;
+    : `<li class="empty">${escapeHTML(emptyMessage)}</li>`;
 
   list.hidden = false;
 
-  input.setAttribute(
-    'aria-expanded',
-    'true'
-  );
+  input.setAttribute('aria-expanded', 'true');
 }
 
 // ==========================================
@@ -875,9 +808,11 @@ function renderList(items, emptyMessage) {
 // ==========================================
 
 function choose(place) {
-  clearTimeout(debounce);
+  if (!isValidPlace(place)) return;
 
-  searchCtl?.abort();
+  clearTimeout(searchTimer);
+
+  searchController?.abort();
 
   input.value = '';
 
@@ -889,68 +824,69 @@ function choose(place) {
 }
 
 // ==========================================
-// KEYBOARD NAVIGATION
+// KEYBOARD HIGHLIGHT
 // ==========================================
 
 function highlight() {
-  list.querySelectorAll('li[data-i]').forEach(
-    (item, index) => {
+  const items = list.querySelectorAll('li[data-i]');
 
-      const active = index === activeIdx;
+  items.forEach((item, index) => {
+    const active = index === activeIndex;
 
-      item.classList.toggle(
-        'active',
-        active
-      );
+    item.classList.toggle('active', active);
 
-      item.setAttribute(
-        'aria-selected',
-        String(active)
-      );
+    item.setAttribute(
+      'aria-selected',
+      String(active)
+    );
+  });
 
-      if (active) {
-        item.scrollIntoView({
-          block: 'nearest',
-        });
+  const activeItem = items[activeIndex];
 
-        input.setAttribute(
-          'aria-activedescendant',
-          item.id
-        );
-      }
-    }
-  );
+  if (activeItem) {
+    activeItem.scrollIntoView({
+      block: 'nearest',
+    });
+
+    input.setAttribute(
+      'aria-activedescendant',
+      activeItem.id
+    );
+  } else {
+    input.removeAttribute('aria-activedescendant');
+  }
 }
 
 // ==========================================
-// SEARCH CITIES
+// CITY SEARCH
 // ==========================================
 
 async function runSearch(
   query,
   { pickFirst = false } = {}
 ) {
-  searchCtl?.abort();
+  searchController?.abort();
 
   const controller = new AbortController();
 
-  searchCtl = controller;
+  searchController = controller;
 
   try {
     const results = await searchCities(
-      query,
+      query.trim(),
       controller.signal
     );
 
-    if (controller !== searchCtl) {
+    if (controller !== searchController) return;
+
+    if (input.value.trim().length < MIN_QUERY && !pickFirst) {
       return;
     }
 
     if (pickFirst) {
-
       if (!results.length) {
         showError(
-          `No city found for "${query.trim()}". Check the spelling or try another city.`
+          `No city found for "${query.trim()}".`
         );
 
         return;
@@ -961,217 +897,155 @@ async function runSearch(
       return;
     }
 
-    if (input.value.trim().length < MIN_QUERY) {
-      return;
-    }
-
-    renderList(
-      results,
-      'No matching cities'
-    );
+    renderList(results, 'No matching cities');
 
   } catch (error) {
-
     if (
       error.name !== 'AbortError' &&
-      controller === searchCtl
+      controller === searchController
     ) {
       showError(
-        error.message ||
-        'City search failed. Please try again.'
+        error.message || 'City search failed.'
       );
     }
   }
 }
 
 // ==========================================
-// ACCESSIBILITY SETUP
+// SEARCH ACCESSIBILITY
 // ==========================================
 
-input.setAttribute(
-  'role',
-  'combobox'
-);
+input.setAttribute('role', 'combobox');
 
-input.setAttribute(
-  'aria-autocomplete',
-  'list'
-);
+input.setAttribute('aria-autocomplete', 'list');
 
-input.setAttribute(
-  'aria-expanded',
-  'false'
-);
+input.setAttribute('aria-expanded', 'false');
 
-input.setAttribute(
-  'aria-controls',
-  'suggestions'
-);
+input.setAttribute('aria-controls', 'suggestions');
 
-list.setAttribute(
-  'role',
-  'listbox'
-);
+list.setAttribute('role', 'listbox');
 
 // ==========================================
-// SEARCH INPUT EVENTS
+// SEARCH INPUT
 // ==========================================
 
-input.addEventListener(
-  'input',
-  () => {
+input.addEventListener('input', () => {
+  clearTimeout(searchTimer);
 
-    clearTimeout(debounce);
+  const query = input.value.trim();
 
-    const query = input.value;
+  if (query.length < MIN_QUERY) {
+    searchController?.abort();
 
-    if (query.trim().length < MIN_QUERY) {
+    closeList();
 
-      searchCtl?.abort();
-
-      closeList();
-
-      return;
-    }
-
-    debounce = setTimeout(
-      () => runSearch(query),
-      DEBOUNCE_DELAY
-    );
+    return;
   }
-);
+
+  searchTimer = setTimeout(
+    () => runSearch(query),
+    DEBOUNCE_DELAY
+  );
+});
 
 // ==========================================
-// KEYBOARD EVENTS
+// SEARCH KEYBOARD CONTROLS
 // ==========================================
 
-input.addEventListener(
-  'keydown',
-  event => {
+input.addEventListener('keydown', event => {
+  const count = suggestions.length;
 
-    const count = suggestions.length;
+  if (
+    event.key === 'ArrowDown' &&
+    !list.hidden &&
+    count
+  ) {
+    event.preventDefault();
 
-    const isOpen = !list.hidden;
+    activeIndex = (activeIndex + 1) % count;
 
-    if (
-      event.key === 'ArrowDown' &&
-      count &&
-      isOpen
-    ) {
-      event.preventDefault();
-
-      activeIdx = (activeIdx + 1) % count;
-
-      highlight();
-    }
-
-    else if (
-      event.key === 'ArrowUp' &&
-      count &&
-      isOpen
-    ) {
-      event.preventDefault();
-
-      activeIdx =
-        (activeIdx - 1 + count) % count;
-
-      highlight();
-    }
-
-    else if (event.key === 'Escape') {
-      closeList();
-    }
-
-    else if (event.key === 'Enter') {
-
-      event.preventDefault();
-
-      clearTimeout(debounce);
-
-      if (
-        activeIdx >= 0 &&
-        suggestions[activeIdx]
-      ) {
-        choose(suggestions[activeIdx]);
-      }
-
-      else if (
-        input.value.trim().length >= MIN_QUERY
-      ) {
-        runSearch(
-          input.value,
-          { pickFirst: true }
-        );
-      }
-
-      else {
-        showError(
-          `Type at least ${MIN_QUERY} letters of a city name.`
-        );
-      }
-    }
+    highlight();
   }
-);
 
-// ==========================================
-// SUGGESTION CLICK EVENTS
-// ==========================================
+  else if (
+    event.key === 'ArrowUp' &&
+    !list.hidden &&
+    count
+  ) {
+    event.preventDefault();
 
-list.addEventListener(
-  'mousedown',
-  event => {
+    activeIndex =
+      (activeIndex - 1 + count) % count;
 
-    const item = event.target.closest(
-      'li[data-i]'
-    );
+    highlight();
+  }
 
-    if (item) {
-      event.preventDefault();
+  else if (event.key === 'Escape') {
+    closeList();
+  }
 
-      choose(
-        suggestions[Number(item.dataset.i)]
+  else if (event.key === 'Enter') {
+    event.preventDefault();
+
+    clearTimeout(searchTimer);
+
+    if (activeIndex >= 0 && suggestions[activeIndex]) {
+      choose(suggestions[activeIndex]);
+    }
+
+    else if (input.value.trim().length >= MIN_QUERY) {
+      runSearch(input.value, {
+        pickFirst: true,
+      });
+    }
+
+    else {
+      showError(
+        `Enter at least ${MIN_QUERY} characters.`
       );
     }
   }
-);
+});
 
 // ==========================================
-// CLOSE SUGGESTIONS ON OUTSIDE CLICK
+// SEARCH RESULT CLICK
 // ==========================================
 
-document.addEventListener(
-  'click',
-  event => {
+list.addEventListener('click', event => {
+  const item = event.target.closest('li[data-i]');
 
-    if (
-      !$('searchWrap').contains(event.target)
-    ) {
-      closeList();
-    }
+  if (!item) return;
+
+  const place = suggestions[Number(item.dataset.i)];
+
+  if (place) {
+    choose(place);
   }
-);
+});
 
 // ==========================================
-// APPLICATION INITIALIZATION
+// OUTSIDE CLICK
+// ==========================================
+
+document.addEventListener('click', event => {
+  if (!$('searchWrap').contains(event.target)) {
+    closeList();
+  }
+});
+
+// ==========================================
+// INITIALIZATION
 // ==========================================
 
 function init() {
-
-  // Apply saved theme
   applyTheme(state.theme);
 
-  // Follow operating system theme changes
-  systemDark?.addEventListener(
-    'change',
-    () => {
-
-      if (state.theme === 'system') {
-        applyTheme('system');
-      }
+  systemDark?.addEventListener('change', () => {
+    if (state.theme === 'system') {
+      applyTheme('system');
     }
-  );
+  });
 
-  // Main buttons
   $('themeBtn').addEventListener(
     'click',
     toggleTheme
@@ -1182,66 +1056,46 @@ function init() {
     useMyLocation
   );
 
-  // Temperature buttons
   document.querySelectorAll('.seg-btn').forEach(
     button => {
-
-      button.addEventListener(
-        'click',
-        () => setUnit(button.dataset.unit)
-      );
+      button.addEventListener('click', () => {
+        setUnit(button.dataset.unit);
+      });
     }
   );
 
-  // Error controls
   $('alertClose').addEventListener(
     'click',
     hideError
   );
 
-  $('alertRetry').addEventListener(
-    'click',
-    () => {
+  $('alertRetry').addEventListener('click', () => {
+    const retry = retryFn;
 
-      const retry = retryFn;
+    hideError();
 
-      hideError();
+    retry?.();
+  });
 
-      retry?.();
-    }
-  );
+  $('alert').setAttribute('role', 'alert');
 
-  $('alert').setAttribute(
-    'role',
-    'alert'
-  );
+  $('heroIcon').innerHTML = icon('clear', true);
 
-  // Default weather icon
-  $('heroIcon').innerHTML = icon(
-    'clear',
-    true
-  );
-
-  // Apply saved temperature unit
   setUnit(state.unit);
 
-  // Restore previously selected location
   let savedPlace = null;
 
   try {
-    savedPlace = JSON.parse(
-      store.get(K.place)
-    );
+    savedPlace = JSON.parse(store.get(K.place));
   } catch {
     savedPlace = null;
   }
 
-  // Load saved location or default location
-  loadPlace(
-    isValidPlace(savedPlace)
-      ? savedPlace
-      : CONFIG.defaultPlace
-  );
+  const initialPlace = isValidPlace(savedPlace)
+    ? savedPlace
+    : CONFIG.defaultPlace;
+
+  loadPlace(initialPlace);
 }
 
 // ==========================================
