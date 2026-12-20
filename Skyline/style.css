@@ -1,1176 +1,226 @@
+/* style.css — theme tokens, layout, components, responsive rules */
 
-import { CONFIG, pickValid } from "./config.js";
+:root {
+  --font-display: 'Bricolage Grotesque', 'Segoe UI', system-ui, sans-serif;
+  --font-body: 'Figtree', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --radius: 22px;
+  --ease: cubic-bezier(.2, .7, .2, 1);
 
-import {
-  searchCities,
-  reverseGeocode,
-  getWeather,
-  describe,
-  toF,
-  fmtWind,
-  compass,
-  uvLabel,
-  fmtClock,
-  dayName,
-  shortDate,
-  icon
-} from "./weather.js";
-
-const $ = id => {
-  const element = document.getElementById(id);
-
-  if (!element) {
-    throw new Error(`Missing HTML element: ${id}`);
-  }
-
-  return element;
-};
-
-const K = CONFIG.storageKeys;
-
-const MIN_QUERY = CONFIG.geocoding?.minQueryLength ?? 2;
-const DEBOUNCE_DELAY = CONFIG.suggestionDebounceMs ?? 300;
-
-const THEMES = CONFIG.validThemes ?? ["light", "dark", "system"];
-const UNITS = CONFIG.validUnits ?? ["c", "f"];
-
-const DASH = "—";
-
-const state = {
-  place: null,
-  data: null,
-
-  unit: pickValid(
-    storeGet(K.unit),
-    UNITS,
-    CONFIG.defaultUnit
-  ),
-
-  theme: pickValid(
-    storeGet(K.theme),
-    THEMES,
-    CONFIG.defaultTheme
-  ),
-
-  requestId: 0,
-  searchId: 0,
-
-  controller: null,
-  searchController: null,
-
-  loadingKey: null,
-
-  clockTimer: null,
-  searchTimer: null,
-
-  suggestions: [],
-  activeIndex: -1,
-
-  retry: null
-};
-
-function storeGet(key) {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
+  /* Light theme */
+  --bg: #eef2f9;
+  --bg-glow: radial-gradient(900px 500px at 10% -10%, #dbe8ff 0%, transparent 60%), radial-gradient(700px 400px at 100% 0%, #ffe9d1 0%, transparent 55%);
+  --surface: rgba(255, 255, 255, .78);
+  --surface-solid: #fff;
+  --border: rgba(20, 40, 80, .09);
+  --ink: #0f1b2d;
+  --muted: #5d6c82;
+  --accent: #2563eb;
+  --track: rgba(20, 40, 80, .09);
+  --shadow: 0 1px 2px rgba(20, 40, 80, .06), 0 12px 32px -12px rgba(20, 40, 80, .18);
+  --ic-cloud: #9db2cf; --ic-sun: #ffb62e; --ic-moon: #8d9cff; --ic-rain: #3b82f6; --ic-snow: #7fb2e8;
+  color-scheme: light;
+}
+[data-theme='dark'] {
+  --bg: #070d1c;
+  --bg-glow: radial-gradient(900px 500px at 8% -10%, #14307a55 0%, transparent 60%), radial-gradient(700px 400px at 100% 0%, #5b2a8a40 0%, transparent 55%);
+  --surface: rgba(18, 28, 54, .72);
+  --surface-solid: #0f1830;
+  --border: rgba(160, 190, 255, .12);
+  --ink: #eaf0ff;
+  --muted: #93a3c4;
+  --accent: #6aa5ff;
+  --track: rgba(160, 190, 255, .14);
+  --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 16px 36px -14px rgba(0, 0, 0, .65);
+  --ic-cloud: #cdd9ee; --ic-sun: #ffc54d; --ic-moon: #b7c1ff; --ic-rain: #6aa5ff; --ic-snow: #cfe6ff;
+  color-scheme: dark;
 }
 
-function storeSet(key, value) {
-  try {
-    localStorage.setItem(key, value);
-    return true;
-  } catch {
-    return false;
-  }
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; min-height: 100vh; font-family: var(--font-body); color: var(--ink);
+  background: var(--bg-glow), var(--bg); background-attachment: fixed;
+  transition: background-color .4s var(--ease), color .4s var(--ease);
+  overflow-x: hidden;
 }
+h1, h2, p, ul { margin: 0; padding: 0; }
+ul { list-style: none; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wicon { width: 40px; height: 40px; flex: none; }
 
-function escapeHTML(value) {
-  return String(value ?? "").replace(
-    /[&<>"']/g,
-    char => ({
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      '"': "&quot;",
-      "'": "&#39;"
-    })[char]
-  );
+.app { max-width: 1180px; margin: 0 auto; padding: 20px 20px 32px; }
+
+/* ---------- Header ---------- */
+.topbar { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; }
+.logo { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); font-family: var(--font-display); font-weight: 700; font-size: 1.35rem; letter-spacing: -.02em; }
+.search { position: relative; flex: 1; max-width: 520px; margin-left: auto; }
+.search input {
+  width: 100%; height: 48px; padding: 0 16px 0 46px; border-radius: 16px; border: 1px solid var(--border);
+  background: var(--surface); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  box-shadow: var(--shadow); font-size: 1rem; outline: none; transition: border-color .2s, box-shadow .2s;
 }
-
-function isValidNumber(value) {
-  return (
-    value !== null &&
-    value !== undefined &&
-    value !== "" &&
-    Number.isFinite(Number(value))
-  );
+.search input::placeholder { color: var(--muted); }
+.search input:focus { border-color: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent), var(--shadow); }
+.search input::-webkit-search-cancel-button { display: none; }
+.search-ico { position: absolute; left: 16px; top: 14px; width: 20px; height: 20px; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; pointer-events: none; }
+.suggestions {
+  position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 8px); background: var(--surface-solid);
+  border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow); overflow: hidden;
 }
+.suggestions li { display: flex; justify-content: space-between; gap: 12px; padding: 12px 16px; cursor: pointer; }
+.suggestions li span { color: var(--muted); font-size: .9rem; text-align: right; }
+.suggestions li.active, .suggestions li[data-i]:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.suggestions .empty { color: var(--muted); cursor: default; }
 
-function safeNumber(value) {
-  return isValidNumber(value)
-    ? Number(value)
-    : null;
+.actions { display: flex; align-items: center; gap: 10px; }
+.btn, .seg {
+  border: 1px solid var(--border); background: var(--surface); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  box-shadow: var(--shadow);
 }
+.icon-btn { width: 48px; height: 48px; border-radius: 16px; display: grid; place-items: center; transition: transform .2s var(--ease), border-color .2s; }
+.icon-btn:hover { transform: translateY(-2px); border-color: var(--accent); }
+.icon-btn:active { transform: scale(.94); }
+.icon-btn svg { width: 22px; height: 22px; fill: none; stroke: var(--ink); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.icon-btn.busy svg { animation: spin 1s linear infinite; stroke: var(--accent); }
+.ico-sun { display: none; }
+[data-theme='dark'] .ico-sun { display: block; }
+[data-theme='dark'] .ico-moon { display: none; }
+.seg { display: flex; padding: 4px; border-radius: 16px; height: 48px; }
+.seg-btn { border: 0; background: transparent; padding: 0 14px; border-radius: 12px; font-weight: 600; color: var(--muted); transition: background .25s var(--ease), color .25s; }
+.seg-btn.active { background: var(--accent); color: #fff; }
 
-function clamp(value, min, max) {
-  return Math.min(max, Math.max(min, value));
+/* ---------- Alert ---------- */
+.alert {
+  display: flex; align-items: center; gap: 12px; margin-bottom: 16px; padding: 12px 16px; border-radius: 16px;
+  background: color-mix(in srgb, #ef4444 14%, var(--surface-solid)); border: 1px solid color-mix(in srgb, #ef4444 40%, transparent);
 }
+.alert[hidden] { display: none; }
+.alert span { flex: 1; }
+.alert-btn { border: 0; border-radius: 10px; padding: 6px 12px; background: var(--ink); color: var(--bg); font-weight: 600; }
+.alert-btn[hidden] { display: none; }
+.alert-x { border: 0; background: none; font-size: 1.5rem; line-height: 1; color: var(--muted); }
 
-function isValidPlace(place) {
-  return Boolean(
-    place &&
-    typeof place.name === "string" &&
-    place.name.trim() &&
-    isValidNumber(place.latitude) &&
-    isValidNumber(place.longitude) &&
-    Number(place.latitude) >= -90 &&
-    Number(place.latitude) <= 90 &&
-    Number(place.longitude) >= -180 &&
-    Number(place.longitude) <= 180
-  );
+/* ---------- Main layout ---------- */
+#main { display: grid; grid-template-columns: 1.1fr 1fr; gap: 20px; }
+.panel { grid-column: 1 / -1; }
+
+.card, .panel {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: var(--shadow);
 }
+.card h2, .panel h2 { font-size: .95rem; font-weight: 600; color: var(--muted); }
 
-function displayTemp(value, unit = state.unit) {
-  if (!isValidNumber(value)) return DASH;
-
-  const temperature = unit === "f"
-    ? toF(Number(value))
-    : Number(value);
-
-  return `${Math.round(temperature)}°${unit.toUpperCase()}`;
+/* ---------- Hero (the sky changes with the weather) ---------- */
+.hero {
+  --sky-a: #3b82f6; --sky-b: #7cc4ff; position: relative; overflow: hidden; color: #fff;
+  border-radius: 28px; padding: 28px; min-height: 340px; display: flex; flex-direction: column; justify-content: space-between;
+  background: linear-gradient(155deg, var(--sky-a), var(--sky-b)); box-shadow: var(--shadow);
+  --ic-cloud: #fff; --ic-sun: #ffd24d; --ic-moon: #e3e7ff; --ic-rain: #bfe0ff; --ic-snow: #fff;
+  transition: background .6s var(--ease);
 }
+.hero::after { content: ''; position: absolute; width: 380px; height: 380px; right: -120px; top: -140px; border-radius: 50%; background: radial-gradient(circle, rgba(255, 255, 255, .28), transparent 65%); pointer-events: none; }
+.hero[data-sky='clear-day'] { --sky-a: #2f7cf6; --sky-b: #6cc3ff; }
+.hero[data-sky='clear-night'] { --sky-a: #0f1b4d; --sky-b: #3b3f9e; }
+.hero[data-sky='cloud'] { --sky-a: #5f7592; --sky-b: #a2b4cb; }
+.hero[data-sky='fog'] { --sky-a: #77879b; --sky-b: #b8c3d0; }
+.hero[data-sky='rain'] { --sky-a: #2d4a73; --sky-b: #5d84b3; }
+.hero[data-sky='snow'] { --sky-a: #5a85b8; --sky-b: #b5d3ef; }
+.hero[data-sky='storm'] { --sky-a: #2a2b52; --sky-b: #5a4f8f; }
+.hero[data-night='true']:not([data-sky='clear-night']) { filter: brightness(.72) saturate(1.1); }
+.hero-top { display: flex; justify-content: space-between; gap: 16px; position: relative; z-index: 1; }
+.place { font-family: var(--font-display); font-size: clamp(1.6rem, 3vw, 2.1rem); font-weight: 700; letter-spacing: -.02em; line-height: 1.1; }
+.datetime { margin-top: 6px; opacity: .85; }
+.hero-icon .wicon { width: 84px; height: 84px; filter: drop-shadow(0 8px 14px rgba(0, 0, 0, .18)); }
+.hero-temp { display: flex; align-items: flex-end; gap: 24px; position: relative; z-index: 1; flex-wrap: wrap; }
+.temp { font-family: var(--font-display); font-weight: 500; font-size: clamp(5.5rem, 14vw, 8.5rem); line-height: .85; letter-spacing: -.05em; }
+.hero-meta { padding-bottom: 6px; display: grid; gap: 4px; }
+.cond { font-size: 1.4rem; font-weight: 600; }
+.hero-meta p:not(.cond) { opacity: .9; }
 
-function weatherIcon(code) {
-  const markup = icon(code);
+/* ---------- Highlights ---------- */
+.highlights { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+.card { padding: 18px; display: flex; flex-direction: column; gap: 8px; transition: transform .25s var(--ease), border-color .25s; }
+.card:hover { transform: translateY(-3px); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.big { font-family: var(--font-display); font-size: 2.2rem; font-weight: 700; letter-spacing: -.03em; line-height: 1; }
+.big small { font-family: var(--font-body); font-size: .9rem; font-weight: 500; color: var(--muted); margin-left: 4px; letter-spacing: 0; }
+.note { color: var(--muted); font-size: .9rem; margin-top: auto; }
+.bar { height: 6px; border-radius: 6px; background: var(--track); overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; border-radius: 6px; background: var(--accent); transition: width .8s var(--ease); }
+.uvbar { background: linear-gradient(90deg, #34d399, #facc15, #fb923c, #ef4444, #a855f7); position: relative; }
+.uvbar i { background: transparent; border-right: 3px solid var(--ink); }
+.wind-dir { display: flex; align-items: center; gap: 6px; }
+.wind-dir svg { fill: none; stroke: var(--accent); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; transition: transform .6s var(--ease); }
+.sun-row { display: flex; justify-content: space-between; align-items: baseline; padding-top: 6px; }
+.sun-row span { color: var(--muted); }
+.sun-row strong { font-family: var(--font-display); font-size: 1.15rem; }
 
-  return typeof markup === "string"
-    ? markup
-    : "";
+/* ---------- Hourly ---------- */
+.panel { padding: 20px; }
+.hourly { display: flex; gap: 10px; margin-top: 14px; overflow-x: auto; padding-bottom: 10px; scroll-snap-type: x proximity; scrollbar-width: thin; scrollbar-color: var(--track) transparent; }
+.hour { flex: 0 0 74px; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 6px; border-radius: 18px; scroll-snap-align: start; transition: background .2s, transform .2s var(--ease); }
+.hour:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); transform: translateY(-2px); }
+.hour.now { background: var(--accent); color: #fff; --ic-cloud: #fff; --ic-rain: #cfe3ff; }
+.hour.now .h-time, .hour.now .h-rain { color: rgba(255, 255, 255, .85); }
+.h-time, .h-rain { font-size: .82rem; color: var(--muted); }
+.h-rain { color: var(--ic-rain); font-weight: 600; }
+.hour strong { font-size: 1.05rem; }
+
+/* ---------- 7-day ---------- */
+.daily { margin-top: 8px; }
+.day { display: grid; grid-template-columns: 130px 40px minmax(90px, 1.2fr) 40px minmax(90px, 1fr) 40px; align-items: center; gap: 14px; padding: 12px 8px; border-radius: 16px; transition: background .2s; }
+.day + .day { border-top: 1px solid var(--border); }
+.day:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.d-name { display: grid; }
+.d-name small, .d-cond, .d-min { color: var(--muted); }
+.d-min { text-align: right; }
+.d-max { font-weight: 600; }
+.range { height: 6px; border-radius: 6px; background: var(--track); position: relative; }
+.range i { position: absolute; top: 0; bottom: 0; border-radius: 6px; background: linear-gradient(90deg, #60a5fa, #fbbf24 70%, #fb923c); }
+.day .wicon { width: 34px; height: 34px; }
+
+.foot { text-align: center; margin-top: 28px; color: var(--muted); font-size: .85rem; }
+.foot a { color: var(--accent); }
+
+/* ---------- Loading skeletons ---------- */
+.is-loading [data-skel], .skel-box { color: transparent !important; border-radius: 10px; background: linear-gradient(100deg, var(--track) 30%, color-mix(in srgb, var(--track) 40%, transparent) 50%, var(--track) 70%); background-size: 250% 100%; animation: shimmer 1.3s linear infinite; pointer-events: none; user-select: none; }
+.is-loading .hero [data-skel] { background: linear-gradient(100deg, rgba(255,255,255,.18) 30%, rgba(255,255,255,.06) 50%, rgba(255,255,255,.18) 70%); background-size: 250% 100%; }
+.is-loading .hero-icon { opacity: .3; }
+.is-loading [data-skel] svg { visibility: hidden; }
+.is-loading .hourly .hour, .is-loading .daily .day { min-height: 92px; }
+.is-loading .daily .day { min-height: 56px; display: block; margin: 6px 0; border: 0; }
+.is-loading .bar i { width: 0 !important; }
+.hero-icon[data-skel] { width: 84px; height: 84px; }
+.is-loading .temp[data-skel] { display: inline-block; }
+
+@keyframes shimmer { to { background-position: -150% 0; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ---------- Responsive ---------- */
+@media (max-width: 960px) {
+  #main { grid-template-columns: 1fr; }
 }
-
-function resolveTheme(theme) {
-  if (theme === "system") {
-    return systemDark?.matches ? "dark" : "light";
-  }
-
-  return theme;
+@media (max-width: 720px) {
+  .app { padding: 14px 14px 28px; }
+  .topbar { flex-wrap: wrap; gap: 12px; }
+  .logo { order: 1; flex: 1; }
+  .actions { order: 2; }
+  .search { order: 3; flex: 1 1 100%; max-width: none; margin: 0; }
+  .icon-btn, .seg { height: 44px; }
+  .icon-btn { width: 44px; }
+  .hero { padding: 22px; min-height: 300px; border-radius: 24px; }
+  .highlights { gap: 10px; }
+  .card { padding: 14px; }
+  .big { font-size: 1.8rem; }
+  .day { grid-template-columns: 1fr 36px 38px minmax(50px, 1fr) 38px; gap: 10px; }
+  .d-cond { display: none; }
+  .day .d-name small { display: none; }
 }
-
-const systemDark = window.matchMedia?.(
-  "(prefers-color-scheme: dark)"
-);
-
-function applyTheme(theme) {
-  document.documentElement.dataset.theme =
-    resolveTheme(theme);
-
-  $("themeBtn").setAttribute(
-    "aria-pressed",
-    String(resolveTheme(theme) === "dark")
-  );
+@media (max-width: 380px) {
+  .highlights { grid-template-columns: 1fr; }
+  .logo span { display: none; }
 }
-
-function toggleTheme() {
-  state.theme =
-    resolveTheme(state.theme) === "dark"
-      ? "light"
-      : "dark";
-
-  applyTheme(state.theme);
-  storeSet(K.theme, state.theme);
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
 }
-
-systemDark?.addEventListener("change", () => {
-  if (state.theme === "system") {
-    applyTheme("system");
-  }
-});
-
-function showError(message, retry = null) {
-  $("alertMsg").textContent =
-    String(message || "Something went wrong.");
-
-  state.retry = retry;
-
-  $("alertRetry").hidden = !retry;
-  $("alert").hidden = false;
-}
-
-function hideError() {
-  $("alert").hidden = true;
-  state.retry = null;
-}
-
-function setLoading(loading) {
-  const main = $("main");
-
-  main.classList.toggle("is-loading", loading);
-
-  main.setAttribute(
-    "aria-busy",
-    String(loading)
-  );
-
-  if (loading && !state.data) {
-    $("hourly").innerHTML = Array.from(
-      { length: 8 },
-      () => '<div class="hour skel-box"></div>'
-    ).join("");
-
-    $("daily").innerHTML = Array.from(
-      { length: 7 },
-      () => '<li class="day skel-box"></li>'
-    ).join("");
-  }
-}
-
-function clearForecast() {
-  $("hourly").innerHTML = "";
-  $("daily").innerHTML = "";
-}
-
-function normalizeWeather(raw) {
-  if (
-    !raw?.current ||
-    !raw?.hourly ||
-    !raw?.daily
-  ) {
-    throw new Error("Incomplete weather data received.");
-  }
-
-  const current = raw.current;
-  const hourly = raw.hourly;
-  const daily = raw.daily;
-
-  const currentDate = current.time?.slice(0, 10);
-
-  const foundIndex =
-    daily.time?.indexOf(currentDate) ?? -1;
-
-  const todayIndex = foundIndex >= 0
-    ? foundIndex
-    : 0;
-
-  const getDaily = key =>
-    daily[key]?.[todayIndex] ?? null;
-
-  const today = {
-    date: getDaily("time"),
-
-    max: safeNumber(
-      getDaily("temperature_2m_max")
-    ),
-
-    min: safeNumber(
-      getDaily("temperature_2m_min")
-    ),
-
-    sunrise: getDaily("sunrise"),
-    sunset: getDaily("sunset"),
-
-    uv: safeNumber(
-      getDaily("uv_index_max")
-    )
-  };
-
-  const hourlyForecast = (hourly.time || []).map(
-    (time, index) => ({
-      time,
-
-      temp: safeNumber(
-        hourly.temperature_2m?.[index]
-      ),
-
-      humidity: safeNumber(
-        hourly.relative_humidity_2m?.[index]
-      ),
-
-      rain: safeNumber(
-        hourly.precipitation_probability?.[index]
-      ),
-
-      code: hourly.weather_code?.[index],
-
-      wind: safeNumber(
-        hourly.wind_speed_10m?.[index]
-      )
-    })
-  );
-
-  const currentTime = new Date(current.time).getTime();
-
-  let nextHourIndex = hourlyForecast.findIndex(
-    hour => {
-      const time = new Date(hour.time).getTime();
-
-      return Number.isFinite(time) &&
-        time >= currentTime;
-    }
-  );
-
-  if (nextHourIndex < 0) {
-    nextHourIndex = 0;
-  }
-
-  const dailyForecast = (daily.time || []).map(
-    (date, index) => ({
-      date,
-
-      min: safeNumber(
-        daily.temperature_2m_min?.[index]
-      ),
-
-      max: safeNumber(
-        daily.temperature_2m_max?.[index]
-      ),
-
-      code: daily.weather_code?.[index],
-
-      uv: safeNumber(
-        daily.uv_index_max?.[index]
-      ),
-
-      rain: safeNumber(
-        daily.precipitation_probability_max?.[index]
-      )
-    })
-  );
-
-  return {
-    timezone: raw.timezone || "auto",
-
-    current: {
-      temp: safeNumber(current.temperature_2m),
-
-      feels: safeNumber(
-        current.apparent_temperature
-      ),
-
-      humidity: safeNumber(
-        current.relative_humidity_2m
-      ),
-
-      wind: safeNumber(
-        current.wind_speed_10m
-      ),
-
-      windDir: safeNumber(
-        current.wind_direction_10m
-      ),
-
-      uv: today.uv,
-
-      visibility: null,
-
-      pressure: safeNumber(
-        current.pressure_msl
-      ),
-
-      precipitation: safeNumber(
-        current.precipitation
-      ),
-
-      cloud: safeNumber(
-        current.cloud_cover
-      ),
-
-      code: current.weather_code,
-
-      isDay: Boolean(current.is_day)
-    },
-
-    today,
-
-    hourly: hourlyForecast.slice(
-      nextHourIndex,
-      nextHourIndex + 24
-    ),
-
-    daily: dailyForecast
-  };
-}
-
-async function loadPlace(place) {
-  if (!isValidPlace(place)) {
-    showError("Please select a valid city.");
-    return;
-  }
-
-  const latitude = Number(place.latitude);
-  const longitude = Number(place.longitude);
-
-  const key = [
-    latitude.toFixed(4),
-    longitude.toFixed(4)
-  ].join(",");
-
-  if (
-    key === state.loadingKey &&
-    state.controller
-  ) {
-    return;
-  }
-
-  state.controller?.abort();
-
-  const controller = new AbortController();
-
-  state.controller = controller;
-
-  const requestId = ++state.requestId;
-
-  state.loadingKey = key;
-
-  hideError();
-  setLoading(true);
-
-  try {
-    const raw = await getWeather(
-      latitude,
-      longitude
-    );
-
-    if (
-      controller.signal.aborted ||
-      requestId !== state.requestId
-    ) {
-      return;
-    }
-
-    const data = normalizeWeather(raw);
-
-    state.place = place;
-    state.data = data;
-
-    storeSet(K.place, JSON.stringify(place));
-
-    render();
-
-  } catch (error) {
-    if (
-      controller.signal.aborted ||
-      requestId !== state.requestId
-    ) {
-      return;
-    }
-
-    if (!state.data) {
-      clearForecast();
-    }
-
-    showError(
-      error.message || "Unable to load weather information.",
-      () => loadPlace(place)
-    );
-
-  } finally {
-    if (requestId === state.requestId) {
-      state.loadingKey = null;
-      state.controller = null;
-
-      setLoading(false);
-    }
-  }
-}
-
-function renderHero({ data, place, unit }) {
-  const current = data.current;
-
-  const weather = describe(current.code);
-
-  $("place").textContent = [
-    place.name,
-    place.country
-  ].filter(Boolean).join(", ");
-
-  $("hero").dataset.sky =
-    weather.type || "cloudy";
-
-  $("hero").dataset.night =
-    String(!current.isDay);
-
-  $("heroIcon").innerHTML =
-    weatherIcon(current.code);
-
-  $("temp").textContent =
-    displayTemp(current.temp, unit);
-
-  $("cond").textContent =
-    weather.description || "Unknown weather";
-
-  $("feels").textContent =
-    `Feels like ${displayTemp(current.feels, unit)}`;
-
-  $("hilo").textContent =
-    `H: ${displayTemp(data.today.max, unit)}  L: ${displayTemp(data.today.min, unit)}`;
-
-  document.title =
-    `${displayTemp(current.temp, unit)} ${place.name} — Skyline`;
-}
-
-function renderHighlights({ data }) {
-  const current = data.current;
-
-  $("humidity").textContent =
-    current.humidity ?? DASH;
-
-  $("humidityBar").style.width =
-    `${clamp(current.humidity ?? 0, 0, 100)}%`;
-
-  $("humidityNote").textContent =
-    current.humidity == null
-      ? DASH
-      : current.humidity < 30
-        ? "Dry air"
-        : current.humidity > 70
-          ? "Humid"
-          : "Comfortable";
-
-  $("wind").textContent =
-    current.wind == null
-      ? DASH
-      : fmtWind(current.wind);
-
-  $("windUnit").textContent =
-    current.wind == null ? "" : "km/h";
-
-  $("windDir").textContent =
-    current.windDir == null
-      ? DASH
-      : `From ${compass(current.windDir)} (${Math.round(current.windDir)}°)`;
-
-  $("windArrow").style.transform =
-    `rotate(${(current.windDir ?? 0) + 180}deg)`;
-
-  $("uv").textContent =
-    current.uv == null
-      ? DASH
-      : current.uv.toFixed(1);
-
-  $("uvBar").style.width =
-    `${clamp((current.uv ?? 0) / 11 * 100, 0, 100)}%`;
-
-  $("uvNote").textContent =
-    uvLabel(current.uv);
-
-  $("vis").textContent = DASH;
-  $("visUnit").textContent = "";
-  $("visNote").textContent = "Data unavailable";
-
-  $("pressure").textContent =
-    current.pressure == null
-      ? DASH
-      : Math.round(current.pressure);
-
-  $("pressureNote").textContent =
-    current.pressure == null
-      ? DASH
-      : current.pressure < 1000
-        ? "Low"
-        : current.pressure > 1020
-          ? "High"
-          : "Normal";
-
-  $("sunrise").textContent =
-    fmtClock(data.today.sunrise);
-
-  $("sunset").textContent =
-    fmtClock(data.today.sunset);
-}
-
-function renderHourly({ data, unit }) {
-  $("hourly").innerHTML = data.hourly.map(
-    (hour, index) => {
-
-      const weather = describe(hour.code);
-
-      const rain = hour.rain == null
-        ? "&nbsp;"
-        : `${Math.round(hour.rain)}%`;
-
-      return `
-        <div
-          class="hour ${index === 0 ? "now" : ""}"
-          title="${escapeHTML(weather.description)}"
-        >
-          <span class="h-time">
-            ${index === 0 ? "Now" : fmtClock(hour.time)}
-          </span>
-
-          ${weatherIcon(hour.code)}
-
-          <strong>
-            ${displayTemp(hour.temp, unit)}
-          </strong>
-
-          <span class="h-rain">
-            ${rain}
-          </span>
-        </div>
-      `;
-    }
-  ).join("");
-
-  $("hourly").scrollLeft = 0;
-}
-
-function renderDaily({ data, unit }) {
-  const daily = data.daily;
-
-  const temperatures = daily
-    .flatMap(day => [day.min, day.max])
-    .filter(Number.isFinite);
-
-  const lowest = temperatures.length
-    ? Math.min(...temperatures)
-    : 0;
-
-  const highest = temperatures.length
-    ? Math.max(...temperatures)
-    : 1;
-
-  const range = Math.max(1, highest - lowest);
-
-  $("daily").innerHTML = daily.map(
-    (day, index) => {
-
-      const weather = describe(day.code);
-
-      const validRange =
-        Number.isFinite(day.min) &&
-        Number.isFinite(day.max);
-
-      const width = validRange
-        ? clamp(
-            (day.max - day.min) / range * 100,
-            6,
-            100
-          )
-        : 6;
-
-      const left = validRange
-        ? clamp(
-            (day.min - lowest) / range * 100,
-            0,
-            100 - width
-          )
-        : 0;
-
-      return `
-        <li class="day">
-
-          <div class="d-name">
-            <strong>
-              ${index === 0
-                ? "Today"
-                : escapeHTML(dayName(day.date))}
-            </strong>
-
-            <small>
-              ${escapeHTML(shortDate(day.date))}
-            </small>
-          </div>
-
-          ${weatherIcon(day.code)}
-
-          <span class="d-cond">
-            ${escapeHTML(weather.description)}
-          </span>
-
-          <span class="d-min">
-            ${displayTemp(day.min, unit)}
-          </span>
-
-          <div class="range">
-            <i style="left:${left}%;width:${width}%"></i>
-          </div>
-
-          <span class="d-max">
-            ${displayTemp(day.max, unit)}
-          </span>
-
-        </li>
-      `;
-    }
-  ).join("");
-}
-
-function render() {
-  if (!state.data || !state.place) return;
-
-  renderHero(state);
-  renderHighlights(state);
-  renderHourly(state);
-  renderDaily(state);
-
-  startClock();
-}
-
-function tickClock() {
-  if (!state.data) return;
-
-  try {
-    const timezone = state.data.timezone;
-
-    const now = new Date();
-
-    const date = now.toLocaleDateString("en-US", {
-      weekday: "long",
-      month: "long",
-      day: "numeric",
-      timeZone: timezone
-    });
-
-    const time = now.toLocaleTimeString("en-US", {
-      hour: "numeric",
-      minute: "2-digit",
-      timeZone: timezone
-    });
-
-    $("datetime").textContent =
-      `${date} · ${time}`;
-
-  } catch {
-    $("datetime").textContent = "";
-  }
-}
-
-function startClock() {
-  clearInterval(state.clockTimer);
-
-  tickClock();
-
-  if (!document.hidden) {
-    state.clockTimer = setInterval(
-      tickClock,
-      15000
-    );
-  }
-}
-
-document.addEventListener(
-  "visibilitychange",
-  () => {
-    if (document.hidden) {
-      clearInterval(state.clockTimer);
-    } else if (state.data) {
-      startClock();
-    }
-  }
-);
-
-function setUnit(unit) {
-  if (!UNITS.includes(unit)) return;
-
-  state.unit = unit;
-
-  storeSet(K.unit, unit);
-
-  document.querySelectorAll(".seg-btn").forEach(
-    button => {
-      const active =
-        button.dataset.unit === unit;
-
-      button.classList.toggle("active", active);
-
-      button.setAttribute(
-        "aria-pressed",
-        String(active)
-      );
-    }
-  );
-
-  render();
-}
-
-function useMyLocation() {
-  if (!navigator.geolocation) {
-    showError(
-      "Your browser does not support location services."
-    );
-
-    return;
-  }
-
-  const button = $("locBtn");
-
-  if (button.classList.contains("busy")) return;
-
-  button.classList.add("busy");
-
-  navigator.geolocation.getCurrentPosition(
-    async position => {
-      try {
-        const latitude = Number(
-          position.coords.latitude.toFixed(4)
-        );
-
-        const longitude = Number(
-          position.coords.longitude.toFixed(4)
-        );
-
-        let place;
-
-        try {
-          place = await reverseGeocode(
-            latitude,
-            longitude
-          );
-        } catch {
-          place = {
-            name: "My location",
-            country: "",
-            latitude,
-            longitude
-          };
-        }
-
-        if (isValidPlace(place)) {
-          await loadPlace(place);
-        } else {
-          throw new Error(
-            "Unable to identify your location."
-          );
-        }
-
-      } catch (error) {
-        showError(
-          error.message || "Unable to detect your location."
-        );
-
-      } finally {
-        button.classList.remove("busy");
-      }
-    },
-
-    error => {
-      button.classList.remove("busy");
-
-      const messages = {
-        1: "Location permission denied. Check browser settings.",
-        2: "Your location could not be determined.",
-        3: "Location request timed out. Try again."
-      };
-
-      showError(
-        messages[error.code] || messages[2],
-        error.code === 1 ? null : useMyLocation
-      );
-    },
-
-    {
-      enableHighAccuracy: false,
-      timeout: 10000,
-      maximumAge: 300000
-    }
-  );
-}
-
-const input = $("searchInput");
-const list = $("suggestions");
-
-function closeList() {
-  list.hidden = true;
-
-  state.activeIndex = -1;
-  state.suggestions = [];
-
-  input.setAttribute("aria-expanded", "false");
-
-  input.removeAttribute("aria-activedescendant");
-}
-
-function renderList(items, emptyMessage) {
-  state.suggestions = items;
-  state.activeIndex = -1;
-
-  list.innerHTML = items.length
-    ? items.map((place, index) => {
-
-        const location = [
-          place.admin1,
-          place.country
-        ].filter(Boolean).join(", ");
-
-        return `
-          <li
-            role="option"
-            id="sg-${index}"
-            data-i="${index}"
-            aria-selected="false"
-          >
-            <strong>${escapeHTML(place.name)}</strong>
-            <span>${escapeHTML(location)}</span>
-          </li>
-        `;
-      }).join("")
-    : `<li class="empty">${escapeHTML(emptyMessage)}</li>`;
-
-  list.hidden = false;
-
-  input.setAttribute("aria-expanded", "true");
-}
-
-function choose(place) {
-  if (!isValidPlace(place)) return;
-
-  clearTimeout(state.searchTimer);
-
-  state.searchController?.abort();
-
-  state.searchId++;
-
-  input.value = "";
-
-  closeList();
-  input.blur();
-
-  loadPlace(place);
-}
-
-function highlight() {
-  const items = list.querySelectorAll("li[data-i]");
-
-  items.forEach((item, index) => {
-    const active = index === state.activeIndex;
-
-    item.classList.toggle("active", active);
-
-    item.setAttribute(
-      "aria-selected",
-      String(active)
-    );
-  });
-
-  const activeItem = items[state.activeIndex];
-
-  if (activeItem) {
-    activeItem.scrollIntoView({
-      block: "nearest"
-    });
-
-    input.setAttribute(
-      "aria-activedescendant",
-      activeItem.id
-    );
-  } else {
-    input.removeAttribute("aria-activedescendant");
-  }
-}
-
-async function runSearch(
-  query,
-  { pickFirst = false } = {}
-) {
-  state.searchController?.abort();
-
-  const controller = new AbortController();
-
-  state.searchController = controller;
-
-  const searchId = ++state.searchId;
-
-  try {
-    const results = await searchCities(query.trim());
-
-    if (
-      controller.signal.aborted ||
-      searchId !== state.searchId
-    ) {
-      return;
-    }
-
-    if (pickFirst) {
-      if (!results.length) {
-        showError(
-          `No city found for "${query.trim()}".`
-        );
-
-        return;
-      }
-
-      choose(results[0]);
-      return;
-    }
-
-    if (
-      input.value.trim() !== query.trim() ||
-      input.value.trim().length < MIN_QUERY
-    ) {
-      return;
-    }
-
-    renderList(results, "No matching cities");
-
-  } catch (error) {
-    if (
-      !controller.signal.aborted &&
-      searchId === state.searchId
-    ) {
-      showError(
-        error.message || "City search failed."
-      );
-    }
-  }
-}
-
-input.setAttribute("role", "combobox");
-input.setAttribute("aria-autocomplete", "list");
-input.setAttribute("aria-expanded", "false");
-input.setAttribute("aria-controls", "suggestions");
-
-list.setAttribute("role", "listbox");
-
-input.addEventListener("input", () => {
-  clearTimeout(state.searchTimer);
-
-  state.searchController?.abort();
-
-  state.searchId++;
-
-  const query = input.value.trim();
-
-  if (query.length < MIN_QUERY) {
-    closeList();
-    return;
-  }
-
-  state.searchTimer = setTimeout(
-    () => runSearch(query),
-    DEBOUNCE_DELAY
-  );
-});
-
-input.addEventListener("keydown", event => {
-  const count = state.suggestions.length;
-
-  if (
-    event.key === "ArrowDown" &&
-    !list.hidden &&
-    count
-  ) {
-    event.preventDefault();
-
-    state.activeIndex =
-      (state.activeIndex + 1) % count;
-
-    highlight();
-  }
-
-  else if (
-    event.key === "ArrowUp" &&
-    !list.hidden &&
-    count
-  ) {
-    event.preventDefault();
-
-    state.activeIndex =
-      (state.activeIndex - 1 + count) % count;
-
-    highlight();
-  }
-
-  else if (event.key === "Escape") {
-    closeList();
-  }
-
-  else if (event.key === "Enter") {
-    event.preventDefault();
-
-    clearTimeout(state.searchTimer);
-
-    if (
-      state.activeIndex >= 0 &&
-      state.suggestions[state.activeIndex]
-    ) {
-      choose(state.suggestions[state.activeIndex]);
-    }
-
-    else if (input.value.trim().length >= MIN_QUERY) {
-      runSearch(input.value, {
-        pickFirst: true
-      });
-    }
-
-    else {
-      showError(
-        `Enter at least ${MIN_QUERY} characters.`
-      );
-    }
-  }
-});
-
-list.addEventListener("click", event => {
-  const item = event.target.closest("li[data-i]");
-
-  if (!item) return;
-
-  const place = state.suggestions[
-    Number(item.dataset.i)
-  ];
-
-  if (place) choose(place);
-});
-
-document.addEventListener("click", event => {
-  if (!$("searchWrap").contains(event.target)) {
-    closeList();
-  }
-});
-
-function init() {
-  applyTheme(state.theme);
-
-  $("themeBtn").addEventListener(
-    "click",
-    toggleTheme
-  );
-
-  $("locBtn").addEventListener(
-    "click",
-    useMyLocation
-  );
-
-  document.querySelectorAll(".seg-btn").forEach(
-    button => {
-      button.addEventListener("click", () => {
-        setUnit(button.dataset.unit);
-      });
-    }
-  );
-
-  $("alertClose").addEventListener(
-    "click",
-    hideError
-  );
-
-  $("alertRetry").addEventListener("click", () => {
-    const retry = state.retry;
-
-    hideError();
-
-    retry?.();
-  });
-
-  $("alert").setAttribute("role", "alert");
-
-  setUnit(state.unit);
-
-  let savedPlace = null;
-
-  try {
-    savedPlace = JSON.parse(storeGet(K.place));
-  } catch {
-    savedPlace = null;
-  }
-
-  const initialPlace = isValidPlace(savedPlace)
-    ? savedPlace
-    : CONFIG.defaultPlace;
-
-  loadPlace(initialPlace);
-}
-
-init();
