@@ -1,534 +1,110 @@
-
 <!DOCTYPE html>
 <html lang="en" data-theme="light">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-
-  <title>Skyline | Live Weather Forecast</title>
-
-  <meta
-    name="description"
-    content="Explore real-time weather conditions, hourly forecasts, and 7-day weather updates for cities worldwide."
-  >
-
-  <meta name="author" content="Skyline">
-  <meta name="application-name" content="Skyline Weather">
-  <meta name="theme-color" content="#f4f7fc">
-  <meta name="color-scheme" content="light dark">
-
-  <link rel="icon" type="image/svg+xml" href="favicon.svg">
-
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-
-  <link
-    href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=Figtree:wght@400;500;600;700&display=swap"
-    rel="stylesheet"
-  >
-
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Skyline — Weather forecast</title>
+  <meta name="description" content="Live weather, hourly and 7-day forecasts for any city." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=Figtree:wght@400;500;600&display=swap" rel="stylesheet" />
+  <!-- Apply saved theme before first paint to avoid a flash -->
   <script>
-    (() => {
+    (function () {
       try {
-        const savedTheme = localStorage.getItem("skyline.theme");
-
-        const systemTheme = window.matchMedia(
-          "(prefers-color-scheme: dark)"
-        ).matches ? "dark" : "light";
-
-        const theme = ["light", "dark"].includes(savedTheme)
-          ? savedTheme
-          : systemTheme;
-
-        document.documentElement.dataset.theme = theme;
-      } catch {
-        document.documentElement.dataset.theme = "light";
-      }
+        var t = localStorage.getItem('skyline.theme');
+        if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        document.documentElement.setAttribute('data-theme', t);
+      } catch (e) {}
     })();
   </script>
-
-  <link rel="stylesheet" href="style.css">
-  <script type="module" src="script.js"></script>
+  <link rel="stylesheet" href="style.css" />
 </head>
-
 <body>
   <div class="app">
-
-    <!-- HEADER -->
     <header class="topbar">
-
       <a class="logo" href="./" aria-label="Skyline home">
-
-        <svg
-          viewBox="0 0 32 32"
-          width="34"
-          height="34"
-          aria-hidden="true"
-          focusable="false"
-        >
-          <defs>
-            <linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0" stop-color="#ffcf5a"/>
-              <stop offset="1" stop-color="#ff8a3d"/>
-            </linearGradient>
-          </defs>
-
+        <svg viewBox="0 0 32 32" width="34" height="34" aria-hidden="true">
+          <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffcf5a"/><stop offset="1" stop-color="#ff8a3d"/></linearGradient></defs>
           <rect width="32" height="32" rx="10" fill="#1b3a8a"/>
           <circle cx="12" cy="12" r="5" fill="url(#lg)"/>
-
-          <path
-            d="M9 24a4.5 4.5 0 0 1-.4-8.98A6 6 0 0 1 20 14a5 5 0 0 1 .5 10z"
-            fill="#fff"
-          />
+          <path d="M9 24a4.5 4.5 0 0 1-.4-8.98A6 6 0 0 1 20 14a5 5 0 0 1 .5 10z" fill="#fff"/>
         </svg>
-
         <span>Skyline</span>
-
       </a>
 
-      <!-- CITY SEARCH -->
       <div class="search" id="searchWrap">
-
-        <svg
-          class="search-ico"
-          viewBox="0 0 24 24"
-          aria-hidden="true"
-          focusable="false"
-        >
-          <circle cx="11" cy="11" r="6.5"/>
-          <path d="m20 20-4.2-4.2"/>
-        </svg>
-
-        <input
-          id="searchInput"
-          type="search"
-          placeholder="Search for a city"
-          autocomplete="off"
-          spellcheck="false"
-          aria-label="Search for a city"
-          aria-autocomplete="list"
-          aria-controls="suggestions"
-          aria-expanded="false"
-          role="combobox"
-        >
-
-        <ul
-          id="suggestions"
-          class="suggestions"
-          role="listbox"
-          aria-label="City suggestions"
-          hidden
-        ></ul>
-
+        <svg class="search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>
+        <input id="searchInput" type="search" placeholder="Search for a city" autocomplete="off" spellcheck="false" aria-label="Search for a city" aria-autocomplete="list" aria-controls="suggestions" />
+        <ul id="suggestions" class="suggestions" role="listbox" hidden></ul>
       </div>
 
-      <!-- HEADER ACTIONS -->
       <div class="actions">
-
-        <button
-          id="locBtn"
-          class="btn icon-btn"
-          type="button"
-          title="Use my location"
-          aria-label="Use my current location"
-        >
-          <svg
-            viewBox="0 0 24 24"
-            aria-hidden="true"
-            focusable="false"
-          >
-            <circle cx="12" cy="12" r="3.2"/>
-            <path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>
-            <circle cx="12" cy="12" r="7.5"/>
-          </svg>
+        <button id="locBtn" class="btn icon-btn" type="button" title="Use my location" aria-label="Use my location">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="7.5"/></svg>
         </button>
-
-        <!-- TEMPERATURE UNIT -->
-        <div
-          class="seg"
-          role="group"
-          aria-label="Temperature unit"
-        >
-
-          <button
-            id="unitC"
-            class="seg-btn"
-            type="button"
-            data-unit="c"
-            aria-label="Show temperature in Celsius"
-            aria-pressed="true"
-          >
-            °C
-          </button>
-
-          <button
-            id="unitF"
-            class="seg-btn"
-            type="button"
-            data-unit="f"
-            aria-label="Show temperature in Fahrenheit"
-            aria-pressed="false"
-          >
-            °F
-          </button>
-
+        <div class="seg" role="group" aria-label="Temperature unit">
+          <button id="unitC" class="seg-btn" type="button" data-unit="c">°C</button>
+          <button id="unitF" class="seg-btn" type="button" data-unit="f">°F</button>
         </div>
-
-        <!-- THEME TOGGLE -->
-        <button
-          id="themeBtn"
-          class="btn icon-btn"
-          type="button"
-          title="Toggle light or dark mode"
-          aria-label="Toggle light or dark mode"
-        >
-
-          <svg
-            class="ico-moon"
-            viewBox="0 0 24 24"
-            aria-hidden="true"
-            focusable="false"
-          >
-            <path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>
-          </svg>
-
-          <svg
-            class="ico-sun"
-            viewBox="0 0 24 24"
-            aria-hidden="true"
-            focusable="false"
-          >
-            <circle cx="12" cy="12" r="4"/>
-            <path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/>
-          </svg>
-
+        <button id="themeBtn" class="btn icon-btn" type="button" title="Toggle light / dark mode" aria-label="Toggle light or dark mode">
+          <svg class="ico-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>
+          <svg class="ico-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/></svg>
         </button>
-
       </div>
     </header>
 
-    <!-- ERROR ALERT -->
-    <div
-      id="alert"
-      class="alert"
-      role="alert"
-      aria-live="assertive"
-      hidden
-    >
-
+    <div id="alert" class="alert" role="alert" hidden>
       <span id="alertMsg"></span>
-
-      <button
-        id="alertRetry"
-        class="alert-btn"
-        type="button"
-      >
-        Try again
-      </button>
-
-      <button
-        id="alertClose"
-        class="alert-x"
-        type="button"
-        aria-label="Dismiss alert"
-      >
-        ×
-      </button>
-
+      <button id="alertRetry" class="alert-btn" type="button">Try again</button>
+      <button id="alertClose" class="alert-x" type="button" aria-label="Dismiss">×</button>
     </div>
 
-    <!-- MAIN WEATHER CONTENT -->
-    <main
-      id="main"
-      class="is-loading"
-      aria-busy="true"
-    >
-
-      <!-- CURRENT WEATHER -->
-      <section
-        class="hero"
-        id="hero"
-        data-sky="clear-day"
-        aria-label="Current weather"
-      >
-
+    <main id="main" class="is-loading" aria-live="polite">
+      <section class="hero" id="hero" data-sky="clear-day" aria-label="Current weather">
         <div class="hero-top">
-
           <div>
-
-            <h1
-              class="place"
-              id="place"
-              data-skel
-            >
-              Loading city
-            </h1>
-
-            <p
-              class="datetime"
-              id="datetime"
-              data-skel
-            >
-              Loading date
-            </p>
-
+            <h1 class="place" id="place" data-skel>Loading city</h1>
+            <p class="datetime" id="datetime" data-skel>Loading date</p>
           </div>
-
-          <div
-            class="hero-icon"
-            id="heroIcon"
-            data-skel
-            aria-hidden="true"
-          ></div>
-
+          <div class="hero-icon" id="heroIcon" data-skel></div>
         </div>
-
         <div class="hero-temp">
-
-          <span
-            class="temp"
-            id="temp"
-            data-skel
-          >
-            00°
-          </span>
-
+          <span class="temp" id="temp" data-skel>00°</span>
           <div class="hero-meta">
-
-            <p
-              class="cond"
-              id="cond"
-              data-skel
-            >
-              Condition
-            </p>
-
-            <p id="feels" data-skel>
-              Feels like 00°
-            </p>
-
-            <p id="hilo" data-skel>
-              H: 00° L: 00°
-            </p>
-
+            <p class="cond" id="cond" data-skel>Condition</p>
+            <p id="feels" data-skel>Feels like 00°</p>
+            <p id="hilo" data-skel>H: 00° L: 00°</p>
           </div>
-
         </div>
-
       </section>
 
-      <!-- WEATHER HIGHLIGHTS -->
-      <section
-        class="highlights"
-        aria-label="Weather highlights"
-      >
-
-        <!-- HUMIDITY -->
-        <article class="card">
-
-          <h2>Humidity</h2>
-
-          <p class="big">
-            <span id="humidity" data-skel>00</span>
-            <small>%</small>
-          </p>
-
-          <div
-            class="bar"
-            role="progressbar"
-            aria-label="Humidity"
-            aria-valuemin="0"
-            aria-valuemax="100"
-          >
-            <i id="humidityBar"></i>
-          </div>
-
-          <p
-            class="note"
-            id="humidityNote"
-            data-skel
-          >
-            Comfortable
-          </p>
-
+      <section class="highlights" aria-label="Weather highlights">
+        <article class="card"><h2>Humidity</h2><p class="big"><span id="humidity" data-skel>00</span><small>%</small></p><div class="bar"><i id="humidityBar"></i></div><p class="note" id="humidityNote" data-skel>Comfortable</p></article>
+        <article class="card"><h2>Wind</h2><p class="big"><span id="wind" data-skel>00</span><small id="windUnit">km/h</small></p><p class="note wind-dir"><svg id="windArrow" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 3v18M6 9l6-6 6 6"/></svg><span id="windDir" data-skel>North</span></p></article>
+        <article class="card"><h2>UV index</h2><p class="big"><span id="uv" data-skel>0</span></p><div class="bar uvbar"><i id="uvBar"></i></div><p class="note" id="uvNote" data-skel>Low</p></article>
+        <article class="card"><h2>Visibility</h2><p class="big"><span id="vis" data-skel>00</span><small id="visUnit">km</small></p><p class="note" id="visNote" data-skel>Clear view</p></article>
+        <article class="card"><h2>Pressure</h2><p class="big"><span id="pressure" data-skel>0000</span><small>hPa</small></p><p class="note" id="pressureNote" data-skel>Steady</p></article>
+        <article class="card"><h2>Sun</h2>
+          <div class="sun-row"><span>Sunrise</span><strong id="sunrise" data-skel>00:00 AM</strong></div>
+          <div class="sun-row"><span>Sunset</span><strong id="sunset" data-skel>00:00 PM</strong></div>
         </article>
-
-        <!-- WIND -->
-        <article class="card">
-
-          <h2>Wind</h2>
-
-          <p class="big">
-            <span id="wind" data-skel>00</span>
-            <small id="windUnit">km/h</small>
-          </p>
-
-          <p class="note wind-dir">
-
-            <svg
-              id="windArrow"
-              viewBox="0 0 24 24"
-              width="16"
-              height="16"
-              aria-hidden="true"
-            >
-              <path d="M12 3v18M6 9l6-6 6 6"/>
-            </svg>
-
-            <span id="windDir" data-skel>
-              North
-            </span>
-
-          </p>
-
-        </article>
-
-        <!-- UV INDEX -->
-        <article class="card">
-
-          <h2>UV index</h2>
-
-          <p class="big">
-            <span id="uv" data-skel>0</span>
-          </p>
-
-          <div
-            class="bar uvbar"
-            role="progressbar"
-            aria-label="UV index"
-            aria-valuemin="0"
-            aria-valuemax="11"
-          >
-            <i id="uvBar"></i>
-          </div>
-
-          <p
-            class="note"
-            id="uvNote"
-            data-skel
-          >
-            Low
-          </p>
-
-        </article>
-
-        <!-- VISIBILITY -->
-        <article class="card">
-
-          <h2>Visibility</h2>
-
-          <p class="big">
-            <span id="vis" data-skel>00</span>
-            <small id="visUnit">km</small>
-          </p>
-
-          <p
-            class="note"
-            id="visNote"
-            data-skel
-          >
-            Clear view
-          </p>
-
-        </article>
-
-        <!-- PRESSURE -->
-        <article class="card">
-
-          <h2>Pressure</h2>
-
-          <p class="big">
-            <span id="pressure" data-skel>0000</span>
-            <small>hPa</small>
-          </p>
-
-          <p
-            class="note"
-            id="pressureNote"
-            data-skel
-          >
-            Steady
-          </p>
-
-        </article>
-
-        <!-- SUNRISE AND SUNSET -->
-        <article class="card">
-
-          <h2>Sun</h2>
-
-          <div class="sun-row">
-            <span>Sunrise</span>
-            <strong id="sunrise" data-skel>
-              00:00 AM
-            </strong>
-          </div>
-
-          <div class="sun-row">
-            <span>Sunset</span>
-            <strong id="sunset" data-skel>
-              00:00 PM
-            </strong>
-          </div>
-
-        </article>
-
       </section>
 
-      <!-- HOURLY FORECAST -->
-      <section
-        class="panel"
-        aria-label="Hourly forecast"
-      >
-
+      <section class="panel" aria-label="Hourly forecast">
         <h2>Next 24 hours</h2>
-
-        <div
-          class="hourly"
-          id="hourly"
-          tabindex="0"
-          aria-label="Hourly weather forecast"
-        ></div>
-
+        <div class="hourly" id="hourly" tabindex="0"></div>
       </section>
 
-      <!-- DAILY FORECAST -->
-      <section
-        class="panel"
-        aria-label="7-day forecast"
-      >
-
+      <section class="panel" aria-label="7-day forecast">
         <h2>7-day forecast</h2>
-
-        <ul
-          class="daily"
-          id="daily"
-          aria-label="Daily weather forecast"
-        ></ul>
-
+        <ul class="daily" id="daily"></ul>
       </section>
-
     </main>
 
-    <!-- FOOTER -->
-    <footer class="foot">
-
-      <span>Weather data by</span>
-
-      <a
-        href="https://open-meteo.com/"
-        target="_blank"
-        rel="noopener noreferrer"
-      >
-        Open-Meteo
-      </a>
-
-      <span aria-hidden="true">·</span>
-
-      <span>Skyline Weather</span>
-
-    </footer>
-
+    <footer class="foot">Weather data by <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a></footer>
   </div>
+
+  <script type="module" src="script.js"></script>
 </body>
 </html>
