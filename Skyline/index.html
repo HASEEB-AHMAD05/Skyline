@@ -5,15 +5,19 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
 
-  <title>Skyline — Live Weather Forecast</title>
+  <title>Skyline | Live Weather Forecast</title>
 
   <meta
     name="description"
-    content="Check live weather conditions, hourly updates, and 7-day forecasts for cities around the world with Skyline."
+    content="Explore real-time weather conditions, hourly forecasts, and 7-day weather updates for cities worldwide."
   >
 
+  <meta name="author" content="Skyline">
+  <meta name="application-name" content="Skyline Weather">
   <meta name="theme-color" content="#f4f7fc">
   <meta name="color-scheme" content="light dark">
+
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -28,17 +32,17 @@
       try {
         const savedTheme = localStorage.getItem("skyline.theme");
 
-        const preferredTheme = window.matchMedia(
+        const systemTheme = window.matchMedia(
           "(prefers-color-scheme: dark)"
         ).matches ? "dark" : "light";
 
         const theme = ["light", "dark"].includes(savedTheme)
           ? savedTheme
-          : preferredTheme;
+          : systemTheme;
 
-        document.documentElement.setAttribute("data-theme", theme);
+        document.documentElement.dataset.theme = theme;
       } catch {
-        document.documentElement.setAttribute("data-theme", "light");
+        document.documentElement.dataset.theme = "light";
       }
     })();
   </script>
@@ -50,10 +54,18 @@
 <body>
   <div class="app">
 
+    <!-- HEADER -->
     <header class="topbar">
+
       <a class="logo" href="./" aria-label="Skyline home">
 
-        <svg viewBox="0 0 32 32" width="34" height="34" aria-hidden="true">
+        <svg
+          viewBox="0 0 32 32"
+          width="34"
+          height="34"
+          aria-hidden="true"
+          focusable="false"
+        >
           <defs>
             <linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
               <stop offset="0" stop-color="#ffcf5a"/>
@@ -63,6 +75,7 @@
 
           <rect width="32" height="32" rx="10" fill="#1b3a8a"/>
           <circle cx="12" cy="12" r="5" fill="url(#lg)"/>
+
           <path
             d="M9 24a4.5 4.5 0 0 1-.4-8.98A6 6 0 0 1 20 14a5 5 0 0 1 .5 10z"
             fill="#fff"
@@ -70,13 +83,17 @@
         </svg>
 
         <span>Skyline</span>
+
       </a>
 
+      <!-- CITY SEARCH -->
       <div class="search" id="searchWrap">
+
         <svg
           class="search-ico"
           viewBox="0 0 24 24"
           aria-hidden="true"
+          focusable="false"
         >
           <circle cx="11" cy="11" r="6.5"/>
           <path d="m20 20-4.2-4.2"/>
@@ -102,8 +119,10 @@
           aria-label="City suggestions"
           hidden
         ></ul>
+
       </div>
 
+      <!-- HEADER ACTIONS -->
       <div class="actions">
 
         <button
@@ -113,14 +132,23 @@
           title="Use my location"
           aria-label="Use my current location"
         >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
+          <svg
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+            focusable="false"
+          >
             <circle cx="12" cy="12" r="3.2"/>
             <path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>
             <circle cx="12" cy="12" r="7.5"/>
           </svg>
         </button>
 
-        <div class="seg" role="group" aria-label="Temperature unit">
+        <!-- TEMPERATURE UNIT -->
+        <div
+          class="seg"
+          role="group"
+          aria-label="Temperature unit"
+        >
 
           <button
             id="unitC"
@@ -146,6 +174,7 @@
 
         </div>
 
+        <!-- THEME TOGGLE -->
         <button
           id="themeBtn"
           class="btn icon-btn"
@@ -153,19 +182,32 @@
           title="Toggle light or dark mode"
           aria-label="Toggle light or dark mode"
         >
-          <svg class="ico-moon" viewBox="0 0 24 24" aria-hidden="true">
+
+          <svg
+            class="ico-moon"
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+            focusable="false"
+          >
             <path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>
           </svg>
 
-          <svg class="ico-sun" viewBox="0 0 24 24" aria-hidden="true">
+          <svg
+            class="ico-sun"
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+            focusable="false"
+          >
             <circle cx="12" cy="12" r="4"/>
             <path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/>
           </svg>
+
         </button>
 
       </div>
     </header>
 
+    <!-- ERROR ALERT -->
     <div
       id="alert"
       class="alert"
@@ -173,6 +215,7 @@
       aria-live="assertive"
       hidden
     >
+
       <span id="alertMsg"></span>
 
       <button
@@ -191,14 +234,17 @@
       >
         ×
       </button>
+
     </div>
 
+    <!-- MAIN WEATHER CONTENT -->
     <main
       id="main"
       class="is-loading"
       aria-busy="true"
     >
 
+      <!-- CURRENT WEATHER -->
       <section
         class="hero"
         id="hero"
@@ -207,14 +253,25 @@
       >
 
         <div class="hero-top">
+
           <div>
-            <h1 class="place" id="place" data-skel>
+
+            <h1
+              class="place"
+              id="place"
+              data-skel
+            >
               Loading city
             </h1>
 
-            <p class="datetime" id="datetime" data-skel>
+            <p
+              class="datetime"
+              id="datetime"
+              data-skel
+            >
               Loading date
             </p>
+
           </div>
 
           <div
@@ -223,17 +280,26 @@
             data-skel
             aria-hidden="true"
           ></div>
+
         </div>
 
         <div class="hero-temp">
 
-          <span class="temp" id="temp" data-skel>
+          <span
+            class="temp"
+            id="temp"
+            data-skel
+          >
             00°
           </span>
 
           <div class="hero-meta">
 
-            <p class="cond" id="cond" data-skel>
+            <p
+              class="cond"
+              id="cond"
+              data-skel
+            >
               Condition
             </p>
 
@@ -246,16 +312,20 @@
             </p>
 
           </div>
+
         </div>
 
       </section>
 
+      <!-- WEATHER HIGHLIGHTS -->
       <section
         class="highlights"
         aria-label="Weather highlights"
       >
 
+        <!-- HUMIDITY -->
         <article class="card">
+
           <h2>Humidity</h2>
 
           <p class="big">
@@ -273,12 +343,19 @@
             <i id="humidityBar"></i>
           </div>
 
-          <p class="note" id="humidityNote" data-skel>
+          <p
+            class="note"
+            id="humidityNote"
+            data-skel
+          >
             Comfortable
           </p>
+
         </article>
 
+        <!-- WIND -->
         <article class="card">
+
           <h2>Wind</h2>
 
           <p class="big">
@@ -287,6 +364,7 @@
           </p>
 
           <p class="note wind-dir">
+
             <svg
               id="windArrow"
               viewBox="0 0 24 24"
@@ -297,11 +375,17 @@
               <path d="M12 3v18M6 9l6-6 6 6"/>
             </svg>
 
-            <span id="windDir" data-skel>North</span>
+            <span id="windDir" data-skel>
+              North
+            </span>
+
           </p>
+
         </article>
 
+        <!-- UV INDEX -->
         <article class="card">
+
           <h2>UV index</h2>
 
           <p class="big">
@@ -318,12 +402,19 @@
             <i id="uvBar"></i>
           </div>
 
-          <p class="note" id="uvNote" data-skel>
+          <p
+            class="note"
+            id="uvNote"
+            data-skel
+          >
             Low
           </p>
+
         </article>
 
+        <!-- VISIBILITY -->
         <article class="card">
+
           <h2>Visibility</h2>
 
           <p class="big">
@@ -331,12 +422,19 @@
             <small id="visUnit">km</small>
           </p>
 
-          <p class="note" id="visNote" data-skel>
+          <p
+            class="note"
+            id="visNote"
+            data-skel
+          >
             Clear view
           </p>
+
         </article>
 
+        <!-- PRESSURE -->
         <article class="card">
+
           <h2>Pressure</h2>
 
           <p class="big">
@@ -344,31 +442,45 @@
             <small>hPa</small>
           </p>
 
-          <p class="note" id="pressureNote" data-skel>
+          <p
+            class="note"
+            id="pressureNote"
+            data-skel
+          >
             Steady
           </p>
+
         </article>
 
+        <!-- SUNRISE AND SUNSET -->
         <article class="card">
+
           <h2>Sun</h2>
 
           <div class="sun-row">
             <span>Sunrise</span>
-            <strong id="sunrise" data-skel>00:00 AM</strong>
+            <strong id="sunrise" data-skel>
+              00:00 AM
+            </strong>
           </div>
 
           <div class="sun-row">
             <span>Sunset</span>
-            <strong id="sunset" data-skel>00:00 PM</strong>
+            <strong id="sunset" data-skel>
+              00:00 PM
+            </strong>
           </div>
+
         </article>
 
       </section>
 
+      <!-- HOURLY FORECAST -->
       <section
         class="panel"
         aria-label="Hourly forecast"
       >
+
         <h2>Next 24 hours</h2>
 
         <div
@@ -377,12 +489,15 @@
           tabindex="0"
           aria-label="Hourly weather forecast"
         ></div>
+
       </section>
 
+      <!-- DAILY FORECAST -->
       <section
         class="panel"
         aria-label="7-day forecast"
       >
+
         <h2>7-day forecast</h2>
 
         <ul
@@ -390,12 +505,16 @@
           id="daily"
           aria-label="Daily weather forecast"
         ></ul>
+
       </section>
 
     </main>
 
+    <!-- FOOTER -->
     <footer class="foot">
-      Weather data by
+
+      <span>Weather data by</span>
+
       <a
         href="https://open-meteo.com/"
         target="_blank"
@@ -403,8 +522,11 @@
       >
         Open-Meteo
       </a>
+
       <span aria-hidden="true">·</span>
+
       <span>Skyline Weather</span>
+
     </footer>
 
   </div>
