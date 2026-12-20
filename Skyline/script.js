@@ -1,1388 +1,279 @@
-
-import { CONFIG, pickValid } from "./config.js";
-
+// script.js — application logic and UI interactions
+import { CONFIG } from './config.js';
 import {
-  searchCities,
-  reverseGeocode,
-  getWeather,
-  describe,
-  fmtWind,
-  compass,
-  uvLabel,
-  fmtClock,
-  dayName,
-  shortDate,
-  icon,
-  toF
-} from "./weather.js";
+  searchCities, reverseGeocode, getWeather, describe, fmtTemp, fmtWind, fmtVisibility,
+  compass, uvLabel, fmtClock, dayName, shortDate, icon,
+} from './weather.js';
 
-// ==========================================
-// DOM HELPERS
-// ==========================================
-
-const $ = id => {
-  const element = document.getElementById(id);
-
-  if (!element) {
-    throw new Error(`Missing HTML element: ${id}`);
-  }
-
-  return element;
-};
-
+const $ = (id) => document.getElementById(id);
 const K = CONFIG.storageKeys;
-
-const MIN_QUERY = CONFIG.geocoding?.minQueryLength ?? 2;
-const DEBOUNCE_DELAY = CONFIG.suggestionDebounceMs ?? 300;
-
-const THEMES = CONFIG.validThemes ?? ["light", "dark", "system"];
-const UNITS = CONFIG.validUnits ?? ["c", "f"];
-
-const DASH = "—";
-
-// ==========================================
-// STORAGE
-// ==========================================
-
 const store = {
-  get(key) {
-    try {
-      return localStorage.getItem(key);
-    } catch {
-      return null;
-    }
-  },
-
-  set(key, value) {
-    try {
-      localStorage.setItem(key, value);
-      return true;
-    } catch {
-      return false;
-    }
-  }
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* storage unavailable */ } },
 };
-
-// ==========================================
-// VALIDATION HELPERS
-// ==========================================
-
-function isValidNumber(value) {
-  return (
-    value !== null &&
-    value !== undefined &&
-    value !== "" &&
-    Number.isFinite(Number(value))
-  );
-}
-
-function safeNumber(value) {
-  return isValidNumber(value) ? Number(value) : null;
-}
-
-function clamp(value, min, max) {
-  return Math.min(max, Math.max(min, value));
-}
-
-function escapeHTML(value) {
-  return String(value ?? "").replace(/[&<>"']/g, char => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;"
-  })[char]);
-}
-
-function isValidPlace(place) {
-  return Boolean(
-    place &&
-    typeof place.name === "string" &&
-    place.name.trim() &&
-    isValidNumber(place.latitude) &&
-    isValidNumber(place.longitude) &&
-    Number(place.latitude) >= -90 &&
-    Number(place.latitude) <= 90 &&
-    Number(place.longitude) >= -180 &&
-    Number(place.longitude) <= 180
-  );
-}
-
-function formatTemp(value, unit = state.unit) {
-  if (!isValidNumber(value)) return DASH;
-
-  const temperature = Number(value);
-
-  const converted = unit === "f"
-    ? toF(temperature)
-    : temperature;
-
-  return `${Math.round(converted)}°${unit.toUpperCase()}`;
-}
-
-function formatValue(value, decimals = 0) {
-  return isValidNumber(value)
-    ? Number(value).toFixed(decimals)
-    : DASH;
-}
-
-// ==========================================
-// APPLICATION STATE
-// ==========================================
 
 const state = {
   place: null,
   data: null,
-
-  unit: pickValid(
-    store.get(K.unit),
-    UNITS,
-    CONFIG.defaultUnit
-  ),
-
-  theme: pickValid(
-    store.get(K.theme),
-    THEMES,
-    CONFIG.defaultTheme
-  ),
-
+  unit: store.get(K.unit) === 'f' ? 'f' : CONFIG.defaultUnit,
   requestId: 0,
-  searchId: 0,
-
   controller: null,
   loadingKey: null,
-
   clockTimer: null,
-  searchTimer: null,
-
-  suggestions: [],
-  activeIndex: -1
 };
 
-let retryFn = null;
-let searchController = null;
-
-// ==========================================
-// THEME MANAGEMENT
-// ==========================================
-
-const systemDark = window.matchMedia?.(
-  "(prefers-color-scheme: dark)"
-);
-
-function resolveTheme(theme) {
-  if (theme === "system") {
-    return systemDark?.matches ? "dark" : "light";
-  }
-
-  return theme;
-}
-
+// ---------- Theme ----------
 function applyTheme(theme) {
-  const actual = resolveTheme(theme);
-
-  document.documentElement.dataset.theme = actual;
-
-  $("themeBtn").setAttribute(
-    "aria-pressed",
-    String(actual === "dark")
-  );
+  document.documentElement.setAttribute('data-theme', theme);
+  $('themeBtn').setAttribute('aria-pressed', String(theme === 'dark'));
 }
-
 function toggleTheme() {
-  state.theme =
-    resolveTheme(state.theme) === "dark"
-      ? "light"
-      : "dark";
-
-  applyTheme(state.theme);
-
-  store.set(K.theme, state.theme);
+  const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+  applyTheme(next);
+  store.set(K.theme, next);
 }
 
-// ==========================================
-// ERROR MANAGEMENT
-// ==========================================
-
-function showError(message, retry = null) {
-  $("alertMsg").textContent = message;
-
+// ---------- Errors ----------
+let retryFn = null;
+function showError(msg, retry = null) {
+  $('alertMsg').textContent = msg;
   retryFn = retry;
-
-  $("alertRetry").hidden = !retry;
-
-  $("alert").hidden = false;
+  $('alertRetry').hidden = !retry;
+  $('alert').hidden = false;
 }
+const hideError = () => { $('alert').hidden = true; };
 
-function hideError() {
-  $("alert").hidden = true;
-  retryFn = null;
-}
-
-// ==========================================
-// LOADING STATE
-// ==========================================
-
-function setLoading(loading) {
-  const main = $("main");
-
-  main.classList.toggle("is-loading", loading);
-
-  main.setAttribute(
-    "aria-busy",
-    String(loading)
-  );
-
-  if (loading && !state.data) {
-    $("hourly").innerHTML = Array.from(
-      { length: 8 },
-      () => '<div class="hour skel-box"></div>'
-    ).join("");
-
-    $("daily").innerHTML = Array.from(
-      { length: 7 },
-      () => '<li class="day skel-box"></li>'
-    ).join("");
+// ---------- Loading skeletons ----------
+function setLoading(on) {
+  $('main').classList.toggle('is-loading', on);
+  if (on && !state.data) {
+    $('hourly').innerHTML = Array.from({ length: 8 }, () => '<div class="hour skel-box"></div>').join('');
+    $('daily').innerHTML = Array.from({ length: 7 }, () => '<li class="day skel-box"></li>').join('');
   }
 }
 
-// ==========================================
-// WEATHER DATA NORMALIZATION
-// ==========================================
-
-function normalizeWeather(raw) {
-  if (
-    !raw?.current ||
-    !raw?.hourly ||
-    !raw?.daily
-  ) {
-    throw new Error("Incomplete weather data received.");
-  }
-
-  const current = raw.current;
-  const hourly = raw.hourly;
-  const daily = raw.daily;
-
-  const currentDate = String(
-    current.time ?? ""
-  ).slice(0, 10);
-
-  const foundIndex = daily.time?.findIndex(
-    date => date === currentDate
-  ) ?? -1;
-
-  const todayIndex = foundIndex >= 0
-    ? foundIndex
-    : 0;
-
-  const getDaily = (key, index = todayIndex) => {
-    return daily[key]?.[index] ?? null;
-  };
-
-  const today = {
-    date: getDaily("time"),
-
-    max: safeNumber(
-      getDaily("temperature_2m_max")
-    ),
-
-    min: safeNumber(
-      getDaily("temperature_2m_min")
-    ),
-
-    sunrise: getDaily("sunrise"),
-    sunset: getDaily("sunset"),
-
-    uv: safeNumber(
-      getDaily("uv_index_max")
-    )
-  };
-
-  const normalizedHourly = (hourly.time || []).map(
-    (time, index) => ({
-      time,
-
-      temp: safeNumber(
-        hourly.temperature_2m?.[index]
-      ),
-
-      humidity: safeNumber(
-        hourly.relative_humidity_2m?.[index]
-      ),
-
-      rain: safeNumber(
-        hourly.precipitation_probability?.[index]
-      ),
-
-      code: hourly.weather_code?.[index],
-
-      wind: safeNumber(
-        hourly.wind_speed_10m?.[index]
-      )
-    })
-  );
-
-  const nextHourIndex = Math.max(
-    0,
-    normalizedHourly.findIndex(hour =>
-      String(hour.time) >= String(current.time)
-    )
-  );
-
-  const dailyForecast = (daily.time || []).map(
-    (date, index) => ({
-      date,
-
-      min: safeNumber(
-        daily.temperature_2m_min?.[index]
-      ),
-
-      max: safeNumber(
-        daily.temperature_2m_max?.[index]
-      ),
-
-      code: daily.weather_code?.[index],
-
-      uv: safeNumber(
-        daily.uv_index_max?.[index]
-      ),
-
-      rain: safeNumber(
-        daily.precipitation_probability_max?.[index]
-      )
-    })
-  );
-
-  return {
-    timezone: raw.timezone || "UTC",
-
-    current: {
-      temp: safeNumber(
-        current.temperature_2m
-      ),
-
-      feels: safeNumber(
-        current.apparent_temperature
-      ),
-
-      humidity: safeNumber(
-        current.relative_humidity_2m
-      ),
-
-      wind: safeNumber(
-        current.wind_speed_10m
-      ),
-
-      windDir: safeNumber(
-        current.wind_direction_10m
-      ),
-
-      uv: today.uv,
-
-      visibility: null,
-
-      pressure: safeNumber(
-        current.pressure_msl
-      ),
-
-      precipitation: safeNumber(
-        current.precipitation
-      ),
-
-      cloud: safeNumber(
-        current.cloud_cover
-      ),
-
-      code: current.weather_code,
-
-      isDay: Number(current.is_day) === 1
-    },
-
-    today,
-
-    hourly: normalizedHourly.slice(
-      nextHourIndex,
-      nextHourIndex + 24
-    ),
-
-    daily: dailyForecast
-  };
-}
-
-// ==========================================
-// WEATHER API
-// ==========================================
-
+// ---------- Loading weather ----------
 async function loadPlace(place) {
-  if (!isValidPlace(place)) {
-    showError("Please select a valid city.");
-    return;
-  }
-
-  const latitude = Number(place.latitude);
-  const longitude = Number(place.longitude);
-
-  const key =
-    `${latitude.toFixed(4)},${longitude.toFixed(4)}`;
-
-  if (
-    key === state.loadingKey &&
-    state.controller
-  ) {
-    return;
-  }
-
-  state.controller?.abort();
-
-  const controller = new AbortController();
-
-  state.controller = controller;
-
-  const requestId = ++state.requestId;
-
+  const key = `${place.latitude.toFixed(2)},${place.longitude.toFixed(2)}`;
+  if (key === state.loadingKey) return; // identical request already running
   state.loadingKey = key;
-
+  state.controller?.abort();
+  state.controller = new AbortController();
+  const id = ++state.requestId;
   hideError();
-
   setLoading(true);
-
   try {
-    const raw = await getWeather(
-      latitude,
-      longitude
-    );
-
-    if (
-      controller.signal.aborted ||
-      requestId !== state.requestId
-    ) {
-      return;
-    }
-
-    const data = normalizeWeather(raw);
-
+    const data = await getWeather(place, state.controller.signal);
+    if (id !== state.requestId) return; // a newer request superseded this one
     state.place = place;
     state.data = data;
-
-    store.set(
-      K.place,
-      JSON.stringify(place)
-    );
-
+    store.set(K.place, JSON.stringify(place));
     render();
-
-  } catch (error) {
-    if (
-      controller.signal.aborted ||
-      requestId !== state.requestId
-    ) {
-      return;
-    }
-
-    showError(
-      error.message || "Unable to load weather information.",
-      () => loadPlace(place)
-    );
-
+  } catch (err) {
+    if (err.name === 'AbortError' || id !== state.requestId) return;
+    showError(err.message || 'Something went wrong loading the forecast.', () => loadPlace(place));
   } finally {
-    if (requestId === state.requestId) {
-      state.loadingKey = null;
-      state.controller = null;
-
-      setLoading(false);
-    }
+    if (id === state.requestId) { state.loadingKey = null; setLoading(false); }
   }
 }
 
-// ==========================================
-// WEATHER ICON
-// ==========================================
-
-function weatherIcon(code) {
-  const result = describe(code);
-
-  const markup = result.icon || icon(code);
-
-  return typeof markup === "string"
-    ? markup
-    : "";
-}
-
-// ==========================================
-// HERO SECTION
-// ==========================================
-
-function renderHero() {
-  const { current } = state.data;
-  const { today } = state.data;
-  const place = state.place;
-
-  const weather = describe(current.code);
-
-  $("place").textContent = [
-    place.name,
-    place.country
-  ].filter(Boolean).join(", ");
-
-  $("hero").dataset.sky =
-    weather.type || "cloudy";
-
-  $("hero").dataset.night =
-    String(!current.isDay);
-
-  $("heroIcon").innerHTML =
-    weatherIcon(current.code);
-
-  $("temp").textContent =
-    formatTemp(current.temp);
-
-  $("cond").textContent =
-    weather.description || "Unknown weather";
-
-  $("feels").textContent =
-    `Feels like ${formatTemp(current.feels)}`;
-
-  $("hilo").textContent =
-    `H: ${formatTemp(today.max)}  L: ${formatTemp(today.min)}`;
-
-  document.title =
-    `${formatTemp(current.temp)} ${place.name} — Skyline`;
-}
-
-// ==========================================
-// WEATHER HIGHLIGHTS
-// ==========================================
-
-function renderHighlights() {
-  const current = state.data.current;
-
-  // Humidity
-
-  $("humidity").textContent =
-    formatValue(current.humidity);
-
-  $("humidityBar").style.width =
-    `${clamp(current.humidity ?? 0, 0, 100)}%`;
-
-  $("humidityBar").parentElement.setAttribute(
-    "aria-valuenow",
-    String(current.humidity ?? 0)
-  );
-
-  $("humidityNote").textContent =
-    current.humidity == null
-      ? DASH
-      : current.humidity < 30
-        ? "Dry air"
-        : current.humidity > 70
-          ? "Humid"
-          : "Comfortable";
-
-  // Wind
-
-  $("wind").textContent =
-    current.wind == null
-      ? DASH
-      : fmtWind(current.wind);
-
-  $("windUnit").textContent = "";
-
-  $("windDir").textContent =
-    current.windDir == null
-      ? DASH
-      : `From ${compass(current.windDir)} (${Math.round(current.windDir)}°)`;
-
-  $("windArrow").style.transform =
-    `rotate(${(current.windDir ?? 0) + 180}deg)`;
-
-  // UV index
-
-  $("uv").textContent =
-    formatValue(current.uv, 1);
-
-  $("uvBar").style.width =
-    `${clamp((current.uv ?? 0) / 11 * 100, 0, 100)}%`;
-
-  $("uvBar").parentElement.setAttribute(
-    "aria-valuenow",
-    String(current.uv ?? 0)
-  );
-
-  $("uvNote").textContent =
-    current.uv == null
-      ? DASH
-      : uvLabel(current.uv);
-
-  // Visibility
-
-  $("vis").textContent = DASH;
-  $("visUnit").textContent = "";
-
-  $("visNote").textContent =
-    "Not available";
-
-  // Pressure
-
-  $("pressure").textContent =
-    current.pressure == null
-      ? DASH
-      : Math.round(current.pressure);
-
-  $("pressureNote").textContent =
-    current.pressure == null
-      ? DASH
-      : current.pressure < 1000
-        ? "Low"
-        : current.pressure > 1020
-          ? "High"
-          : "Normal";
-
-  // Sunrise and sunset
-
-  $("sunrise").textContent =
-    fmtClock(state.data.today.sunrise);
-
-  $("sunset").textContent =
-    fmtClock(state.data.today.sunset);
-}
-
-// ==========================================
-// HOURLY FORECAST
-// ==========================================
-
-function renderHourly() {
-  const hourly = state.data.hourly || [];
-
-  $("hourly").innerHTML = hourly.map(
-    (hour, index) => {
-
-      const weather = describe(hour.code);
-
-      const rain = isValidNumber(hour.rain)
-        ? `${Math.round(hour.rain)}%`
-        : DASH;
-
-      return `
-        <div
-          class="hour ${index === 0 ? "now" : ""}"
-          title="${escapeHTML(weather.description)}"
-        >
-
-          <span class="h-time">
-            ${index === 0 ? "Now" : escapeHTML(fmtClock(hour.time))}
-          </span>
-
-          ${weatherIcon(hour.code)}
-
-          <strong>
-            ${formatTemp(hour.temp)}
-          </strong>
-
-          <span class="h-rain">
-            ${escapeHTML(rain)}
-          </span>
-
-        </div>
-      `;
-    }
-  ).join("");
-
-  $("hourly").scrollLeft = 0;
-}
-
-// ==========================================
-// DAILY FORECAST
-// ==========================================
-
-function renderDaily() {
-  const daily = state.data.daily || [];
-
-  const temperatures = daily
-    .flatMap(day => [day.min, day.max])
-    .filter(Number.isFinite);
-
-  const lowest = temperatures.length
-    ? Math.min(...temperatures)
-    : 0;
-
-  const highest = temperatures.length
-    ? Math.max(...temperatures)
-    : 1;
-
-  const range = Math.max(
-    1,
-    highest - lowest
-  );
-
-  $("daily").innerHTML = daily.map(
-    (day, index) => {
-
-      const weather = describe(day.code);
-
-      const validRange =
-        Number.isFinite(day.min) &&
-        Number.isFinite(day.max);
-
-      const width = validRange
-        ? clamp(
-            (day.max - day.min) / range * 100,
-            6,
-            100
-          )
-        : 6;
-
-      const left = validRange
-        ? clamp(
-            (day.min - lowest) / range * 100,
-            0,
-            100 - width
-          )
-        : 0;
-
-      const name = index === 0
-        ? "Today"
-        : dayName(day.date);
-
-      return `
-        <li class="day">
-
-          <div class="d-name">
-            <strong>${escapeHTML(name)}</strong>
-            <small>${escapeHTML(shortDate(day.date))}</small>
-          </div>
-
-          ${weatherIcon(day.code)}
-
-          <span class="d-cond">
-            ${escapeHTML(weather.description)}
-          </span>
-
-          <span class="d-min">
-            ${formatTemp(day.min)}
-          </span>
-
-          <div class="range">
-            <i style="left:${left}%;width:${width}%"></i>
-          </div>
-
-          <span class="d-max">
-            ${formatTemp(day.max)}
-          </span>
-
-        </li>
-      `;
-    }
-  ).join("");
-}
-
-// ==========================================
-// MAIN RENDER
-// ==========================================
-
+// ---------- Rendering ----------
 function render() {
-  if (!state.data || !state.place) return;
+  const { data, place, unit } = state;
+  if (!data) return;
+  const c = data.current;
+  const d = describe(c.code, c.isDay);
 
-  renderHero();
-  renderHighlights();
-  renderHourly();
-  renderDaily();
+  $('place').textContent = [place.name, place.country].filter(Boolean).join(', ');
+  $('hero').dataset.sky = d.sky;
+  $('hero').dataset.night = c.isDay ? 'false' : 'true';
+  $('heroIcon').innerHTML = d.icon;
+  $('temp').textContent = fmtTemp(c.temp, unit);
+  $('cond').textContent = d.label;
+  $('feels').textContent = `Feels like ${fmtTemp(c.feels, unit)}`;
+  $('hilo').textContent = `H: ${fmtTemp(data.today.max, unit)}  L: ${fmtTemp(data.today.min, unit)}`;
+  document.title = `${fmtTemp(c.temp, unit)} ${place.name} — Skyline`;
 
-  startClock();
-}
+  // Highlights
+  $('humidity').textContent = c.humidity ?? '—';
+  $('humidityBar').style.width = `${c.humidity ?? 0}%`;
+  $('humidityNote').textContent = c.humidity == null ? '—' : c.humidity < 30 ? 'Dry air' : c.humidity > 70 ? 'Humid' : 'Comfortable';
+  const w = fmtWind(c.wind, unit);
+  $('wind').textContent = w.v;
+  $('windUnit').textContent = w.u;
+  $('windDir').textContent = c.windDir == null ? '—' : `From ${compass(c.windDir)} (${Math.round(c.windDir)}°)`;
+  $('windArrow').style.transform = `rotate(${(c.windDir ?? 0) + 180}deg)`;
+  $('uv').textContent = c.uv == null ? '—' : c.uv.toFixed(1);
+  $('uvBar').style.width = `${Math.min(100, ((c.uv ?? 0) / 11) * 100)}%`;
+  $('uvNote').textContent = uvLabel(c.uv);
+  const v = fmtVisibility(c.visibility, unit);
+  $('vis').textContent = v.v;
+  $('visUnit').textContent = v.u;
+  $('visNote').textContent = c.visibility == null ? '—' : c.visibility >= 10000 ? 'Clear view' : c.visibility >= 4000 ? 'Hazy' : 'Poor visibility';
+  $('pressure').textContent = c.pressure == null ? '—' : Math.round(c.pressure);
+  $('pressureNote').textContent = c.pressure == null ? '—' : c.pressure < 1000 ? 'Low' : c.pressure > 1020 ? 'High' : 'Normal';
+  $('sunrise').textContent = fmtClock(data.today.sunrise, true);
+  $('sunset').textContent = fmtClock(data.today.sunset, true);
 
-// ==========================================
-// CITY CLOCK
-// ==========================================
+  // Hourly
+  $('hourly').innerHTML = data.hourly.map((h, i) => {
+    const hd = describe(h.code, h.isDay);
+    return `<div class="hour${i === 0 ? ' now' : ''}" title="${hd.label}">
+      <span class="h-time">${i === 0 ? 'Now' : fmtClock(h.time)}</span>${hd.icon}
+      <strong>${fmtTemp(h.temp, unit)}</strong>
+      <span class="h-rain">${h.rain != null && h.rain > 0 ? h.rain + '%' : '&nbsp;'}</span></div>`;
+  }).join('');
+  $('hourly').scrollLeft = 0;
 
-function tickClock() {
-  if (!state.data) return;
-
-  try {
-    const timezone = state.data.timezone;
-
-    const now = new Date();
-
-    const date = now.toLocaleDateString(
-      "en-US",
-      {
-        weekday: "long",
-        month: "long",
-        day: "numeric",
-        timeZone: timezone
-      }
-    );
-
-    const time = now.toLocaleTimeString(
-      "en-US",
-      {
-        hour: "numeric",
-        minute: "2-digit",
-        timeZone: timezone
-      }
-    );
-
-    $("datetime").textContent =
-      `${date} · ${time}`;
-
-  } catch {
-    $("datetime").textContent = "";
-  }
-}
-
-function startClock() {
-  clearInterval(state.clockTimer);
+  // 7-day
+  const all = data.daily.flatMap((x) => [x.min, x.max]).filter((x) => x != null);
+  const lo = Math.min(...all), hi = Math.max(...all), span = Math.max(1, hi - lo);
+  $('daily').innerHTML = data.daily.map((day, i) => {
+    const dd = describe(day.code, true);
+    const left = day.min == null ? 0 : ((day.min - lo) / span) * 100;
+    const width = day.min == null || day.max == null ? 0 : ((day.max - day.min) / span) * 100;
+    return `<li class="day">
+      <div class="d-name"><strong>${dayName(day.date, i)}</strong><small>${shortDate(day.date)}</small></div>
+      ${dd.icon}<span class="d-cond">${dd.label}</span>
+      <span class="d-min">${fmtTemp(day.min, unit)}</span>
+      <div class="range"><i style="left:${left}%;width:${Math.max(width, 6)}%"></i></div>
+      <span class="d-max">${fmtTemp(day.max, unit)}</span></li>`;
+  }).join('');
 
   tickClock();
+  clearInterval(state.clockTimer);
+  state.clockTimer = setInterval(tickClock, 15000);
+}
 
-  if (!document.hidden) {
-    state.clockTimer = setInterval(
-      tickClock,
-      15000
-    );
+/** Current date + time in the selected city's timezone. */
+function tickClock() {
+  if (!state.data) return;
+  try {
+    const now = new Date();
+    const tz = state.data.timezone;
+    const date = now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: tz });
+    const time = now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: tz });
+    $('datetime').textContent = `${date} · ${time}`;
+  } catch {
+    $('datetime').textContent = state.data.localTime.slice(0, 10);
   }
 }
 
-document.addEventListener(
-  "visibilitychange",
-  () => {
-    if (document.hidden) {
-      clearInterval(state.clockTimer);
-    } else if (state.data) {
-      startClock();
-    }
-  }
-);
-
-// ==========================================
-// TEMPERATURE UNIT
-// ==========================================
-
+// ---------- Units ----------
 function setUnit(unit) {
-  if (!UNITS.includes(unit)) return;
-
   state.unit = unit;
-
   store.set(K.unit, unit);
-
-  document.querySelectorAll(".seg-btn").forEach(
-    button => {
-      const active =
-        button.dataset.unit === unit;
-
-      button.classList.toggle(
-        "active",
-        active
-      );
-
-      button.setAttribute(
-        "aria-pressed",
-        String(active)
-      );
-    }
-  );
-
-  if (state.data) {
-    render();
-  }
+  document.querySelectorAll('.seg-btn').forEach((b) => {
+    const on = b.dataset.unit === unit;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+  render(); // no refetch needed: data is stored in metric
 }
 
-// ==========================================
-// GEOLOCATION
-// ==========================================
-
+// ---------- Geolocation ----------
 function useMyLocation() {
-  if (!navigator.geolocation) {
-    showError(
-      "Your browser does not support location services."
-    );
-
-    return;
-  }
-
-  const button = $("locBtn");
-
-  if (button.classList.contains("busy")) return;
-
-  button.classList.add("busy");
-
+  if (!('geolocation' in navigator)) return showError('Your browser does not support location. Search for a city instead.');
+  $('locBtn').classList.add('busy');
   navigator.geolocation.getCurrentPosition(
-    async position => {
-      try {
-        const latitude = Number(
-          position.coords.latitude.toFixed(4)
-        );
-
-        const longitude = Number(
-          position.coords.longitude.toFixed(4)
-        );
-
-        let place;
-
-        try {
-          const result = await reverseGeocode(
-            latitude,
-            longitude
-          );
-
-          place = {
-            ...result,
-            latitude,
-            longitude
-          };
-
-        } catch {
-          place = {
-            name: "My location",
-            country: "",
-            latitude,
-            longitude
-          };
-        }
-
-        await loadPlace(place);
-
-      } finally {
-        button.classList.remove("busy");
-      }
+    async (pos) => {
+      $('locBtn').classList.remove('busy');
+      const place = await reverseGeocode(+pos.coords.latitude.toFixed(4), +pos.coords.longitude.toFixed(4));
+      loadPlace(place);
     },
-
-    error => {
-      button.classList.remove("busy");
-
-      const messages = {
-        1: "Location permission denied. Check your browser settings.",
-        2: "Your location could not be determined.",
-        3: "Location request timed out. Please try again."
+    (err) => {
+      $('locBtn').classList.remove('busy');
+      const msgs = {
+        1: 'Location access was blocked. Allow it in your browser settings, or search for a city.',
+        2: 'Your location could not be determined. Search for a city instead.',
+        3: 'Finding your location took too long. Try again or search for a city.',
       };
-
-      showError(
-        messages[error.code] || messages[2],
-        error.code === 1 ? null : useMyLocation
-      );
+      showError(msgs[err.code] || msgs[2], err.code === 1 ? null : useMyLocation);
     },
-
-    {
-      enableHighAccuracy: false,
-      timeout: 10000,
-      maximumAge: 300000
-    }
+    { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 }
   );
 }
 
-// ==========================================
-// SEARCH ELEMENTS
-// ==========================================
+// ---------- Search + suggestions ----------
+let suggestions = [];
+let activeIdx = -1;
+let searchCtl = null;
+let debounce;
+const list = $('suggestions');
+const input = $('searchInput');
 
-const input = $("searchInput");
-const list = $("suggestions");
-
-// ==========================================
-// SEARCH ACCESSIBILITY
-// ==========================================
-
-input.setAttribute("role", "combobox");
-input.setAttribute("aria-autocomplete", "list");
-input.setAttribute("aria-expanded", "false");
-input.setAttribute("aria-controls", "suggestions");
-
-list.setAttribute("role", "listbox");
-
-// ==========================================
-// CLOSE SUGGESTIONS
-// ==========================================
-
-function closeList() {
-  list.hidden = true;
-
-  state.activeIndex = -1;
-  state.suggestions = [];
-
-  input.setAttribute(
-    "aria-expanded",
-    "false"
-  );
-
-  input.removeAttribute(
-    "aria-activedescendant"
-  );
-}
-
-// ==========================================
-// RENDER SEARCH RESULTS
-// ==========================================
-
-function renderList(items, emptyMessage) {
-  state.suggestions = items;
-  state.activeIndex = -1;
-
+const closeList = () => { list.hidden = true; activeIdx = -1; };
+function renderList(items, emptyMsg) {
+  suggestions = items;
+  activeIdx = -1;
   list.innerHTML = items.length
-    ? items.map((place, index) => {
-
-        const location = [
-          place.admin1,
-          place.country
-        ].filter(Boolean).join(", ");
-
-        return `
-          <li
-            role="option"
-            id="sg-${index}"
-            data-i="${index}"
-            aria-selected="false"
-          >
-            <strong>${escapeHTML(place.name)}</strong>
-            <span>${escapeHTML(location)}</span>
-          </li>
-        `;
-      }).join("")
-    : `
-      <li class="empty">
-        ${escapeHTML(emptyMessage)}
-      </li>
-    `;
-
+    ? items.map((p, i) => `<li role="option" data-i="${i}"><strong>${p.name}</strong><span>${[p.region, p.country].filter(Boolean).join(', ')}</span></li>`).join('')
+    : `<li class="empty">${emptyMsg}</li>`;
   list.hidden = false;
-
-  input.setAttribute(
-    "aria-expanded",
-    "true"
-  );
 }
-
-// ==========================================
-// SELECT CITY
-// ==========================================
-
 function choose(place) {
-  if (!isValidPlace(place)) return;
-
-  clearTimeout(state.searchTimer);
-
-  searchController?.abort();
-
-  state.searchId++;
-
-  input.value = "";
-
+  input.value = '';
   closeList();
-
   input.blur();
-
   loadPlace(place);
 }
-
-// ==========================================
-// KEYBOARD NAVIGATION
-// ==========================================
-
 function highlight() {
-  const items = list.querySelectorAll(
-    "li[data-i]"
-  );
-
-  items.forEach((item, index) => {
-    const active =
-      index === state.activeIndex;
-
-    item.classList.toggle(
-      "active",
-      active
-    );
-
-    item.setAttribute(
-      "aria-selected",
-      String(active)
-    );
-  });
-
-  const activeItem =
-    items[state.activeIndex];
-
-  if (activeItem) {
-    activeItem.scrollIntoView({
-      block: "nearest"
-    });
-
-    input.setAttribute(
-      "aria-activedescendant",
-      activeItem.id
-    );
-  } else {
-    input.removeAttribute(
-      "aria-activedescendant"
-    );
-  }
+  [...list.querySelectorAll('li[data-i]')].forEach((li, i) => li.classList.toggle('active', i === activeIdx));
 }
-
-// ==========================================
-// CITY SEARCH
-// ==========================================
-
-async function runSearch(
-  query,
-  { pickFirst = false } = {}
-) {
-  searchController?.abort();
-
-  const controller = new AbortController();
-
-  searchController = controller;
-
-  const searchId = ++state.searchId;
-
+async function runSearch(q, { pickFirst = false } = {}) {
+  searchCtl?.abort();
+  searchCtl = new AbortController();
   try {
-    const results = await searchCities(
-      query.trim()
-    );
-
-    if (
-      controller.signal.aborted ||
-      searchId !== state.searchId
-    ) {
-      return;
-    }
-
+    const res = await searchCities(q, searchCtl.signal);
     if (pickFirst) {
-      if (!results.length) {
-        showError(
-          `No city found for "${query.trim()}".`
-        );
-
-        return;
-      }
-
-      choose(results[0]);
-
-      return;
+      if (!res.length) return showError(`No city found for “${q.trim()}”. Check the spelling or try a nearby city.`);
+      return choose(res[0]);
     }
-
-    if (
-      input.value.trim().length < MIN_QUERY
-    ) {
-      return;
-    }
-
-    renderList(
-      results,
-      "No matching cities"
-    );
-
-  } catch (error) {
-    if (
-      !controller.signal.aborted &&
-      searchId === state.searchId
-    ) {
-      showError(
-        error.message || "City search failed."
-      );
-    }
+    renderList(res, 'No matching cities');
+  } catch (err) {
+    if (err.name !== 'AbortError') showError(err.message);
   }
 }
 
-// ==========================================
-// SEARCH INPUT
-// ==========================================
-
-input.addEventListener("input", () => {
-  clearTimeout(state.searchTimer);
-
-  const query = input.value.trim();
-
-  if (query.length < MIN_QUERY) {
-    searchController?.abort();
-
-    state.searchId++;
-
-    closeList();
-
-    return;
-  }
-
-  state.searchTimer = setTimeout(
-    () => runSearch(query),
-    DEBOUNCE_DELAY
-  );
+input.addEventListener('input', () => {
+  clearTimeout(debounce);
+  const q = input.value;
+  if (q.trim().length < 2) return closeList();
+  debounce = setTimeout(() => runSearch(q), CONFIG.suggestionDebounceMs);
 });
-
-// ==========================================
-// SEARCH KEYBOARD CONTROLS
-// ==========================================
-
-input.addEventListener("keydown", event => {
-  const count = state.suggestions.length;
-
-  if (
-    event.key === "ArrowDown" &&
-    !list.hidden &&
-    count
-  ) {
-    event.preventDefault();
-
-    state.activeIndex =
-      (state.activeIndex + 1) % count;
-
-    highlight();
-  }
-
-  else if (
-    event.key === "ArrowUp" &&
-    !list.hidden &&
-    count
-  ) {
-    event.preventDefault();
-
-    state.activeIndex =
-      (state.activeIndex - 1 + count) % count;
-
-    highlight();
-  }
-
-  else if (event.key === "Escape") {
-    closeList();
-  }
-
-  else if (event.key === "Enter") {
-    event.preventDefault();
-
-    clearTimeout(state.searchTimer);
-
-    if (
-      state.activeIndex >= 0 &&
-      state.suggestions[state.activeIndex]
-    ) {
-      choose(
-        state.suggestions[state.activeIndex]
-      );
-    }
-
-    else if (
-      input.value.trim().length >= MIN_QUERY
-    ) {
-      runSearch(input.value, {
-        pickFirst: true
-      });
-    }
-
-    else {
-      showError(
-        `Enter at least ${MIN_QUERY} characters.`
-      );
-    }
+input.addEventListener('keydown', (e) => {
+  const n = suggestions.length;
+  if (e.key === 'ArrowDown' && n) { e.preventDefault(); activeIdx = (activeIdx + 1) % n; highlight(); }
+  else if (e.key === 'ArrowUp' && n) { e.preventDefault(); activeIdx = (activeIdx - 1 + n) % n; highlight(); }
+  else if (e.key === 'Escape') closeList();
+  else if (e.key === 'Enter') {
+    e.preventDefault();
+    clearTimeout(debounce);
+    if (activeIdx >= 0 && suggestions[activeIdx]) choose(suggestions[activeIdx]);
+    else if (input.value.trim().length >= 2) runSearch(input.value, { pickFirst: true });
+    else showError('Type at least two letters of a city name.');
   }
 });
-
-// ==========================================
-// SEARCH RESULT CLICK
-// ==========================================
-
-list.addEventListener("click", event => {
-  const item = event.target.closest(
-    "li[data-i]"
-  );
-
-  if (!item) return;
-
-  const place = state.suggestions[
-    Number(item.dataset.i)
-  ];
-
-  if (place) {
-    choose(place);
-  }
+list.addEventListener('mousedown', (e) => {
+  const li = e.target.closest('li[data-i]');
+  if (li) { e.preventDefault(); choose(suggestions[+li.dataset.i]); }
 });
+document.addEventListener('click', (e) => { if (!$('searchWrap').contains(e.target)) closeList(); });
 
-// ==========================================
-// OUTSIDE CLICK
-// ==========================================
-
-document.addEventListener("click", event => {
-  if (!$("searchWrap").contains(event.target)) {
-    closeList();
-  }
-});
-
-// ==========================================
-// INITIALIZATION
-// ==========================================
-
+// ---------- Init ----------
 function init() {
-  applyTheme(state.theme);
-
-  systemDark?.addEventListener(
-    "change",
-    () => {
-      if (state.theme === "system") {
-        applyTheme("system");
-      }
-    }
-  );
-
-  $("themeBtn").addEventListener(
-    "click",
-    toggleTheme
-  );
-
-  $("locBtn").addEventListener(
-    "click",
-    useMyLocation
-  );
-
-  document.querySelectorAll(".seg-btn").forEach(
-    button => {
-      button.addEventListener(
-        "click",
-        () => setUnit(button.dataset.unit)
-      );
-    }
-  );
-
-  $("alertClose").addEventListener(
-    "click",
-    hideError
-  );
-
-  $("alertRetry").addEventListener(
-    "click",
-    () => {
-      const retry = retryFn;
-
-      hideError();
-
-      retry?.();
-    }
-  );
+  applyTheme(document.documentElement.getAttribute('data-theme') || 'light');
+  $('themeBtn').addEventListener('click', toggleTheme);
+  $('locBtn').addEventListener('click', useMyLocation);
+  document.querySelectorAll('.seg-btn').forEach((b) => b.addEventListener('click', () => setUnit(b.dataset.unit)));
+  $('alertClose').addEventListener('click', hideError);
+  $('alertRetry').addEventListener('click', () => { hideError(); retryFn?.(); });
+  $('heroIcon').innerHTML = icon('clear', true);
 
   setUnit(state.unit);
-
-  let savedPlace = null;
-
-  try {
-    savedPlace = JSON.parse(
-      store.get(K.place)
-    );
-  } catch {
-    savedPlace = null;
-  }
-
-  const initialPlace = isValidPlace(savedPlace)
-    ? savedPlace
-    : CONFIG.defaultPlace;
-
-  if (!isValidPlace(initialPlace)) {
-    setLoading(false);
-
-    showError(
-      "The default city configuration is invalid."
-    );
-
-    return;
-  }
-
-  loadPlace(initialPlace);
+  let saved = null;
+  try { saved = JSON.parse(store.get(K.place)); } catch { /* ignore corrupt data */ }
+  const valid = saved && Number.isFinite(saved.latitude) && Number.isFinite(saved.longitude);
+  loadPlace(valid ? saved : CONFIG.defaultPlace);
 }
-
-// ==========================================
-// START APPLICATION
-// ==========================================
-
 init();
