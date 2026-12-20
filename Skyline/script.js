@@ -1,5 +1,5 @@
 
-import { CONFIG, pickValid } from './config.js';
+import { CONFIG, pickValid } from "./config.js";
 
 import {
   searchCities,
@@ -14,36 +14,32 @@ import {
   fmtClock,
   dayName,
   shortDate,
-  icon,
-} from './weather.js';
+  icon
+} from "./weather.js";
 
 // ==========================================
-// DOM UTILITIES
+// CONSTANTS
 // ==========================================
 
-const domCache = new Map();
+const $ = id => {
+  const element = document.getElementById(id);
 
-function $(id) {
-  if (!domCache.has(id)) {
-    const element = document.getElementById(id);
-
-    if (!element) {
-      throw new Error(`Missing HTML element: ${id}`);
-    }
-
-    domCache.set(id, element);
+  if (!element) {
+    throw new Error(`Missing HTML element: ${id}`);
   }
 
-  return domCache.get(id);
-}
+  return element;
+};
 
 const K = CONFIG.storageKeys;
 
 const MIN_QUERY = CONFIG.geocoding?.minQueryLength ?? 2;
 const DEBOUNCE_DELAY = CONFIG.suggestionDebounceMs ?? 300;
 
-const THEMES = CONFIG.validThemes ?? ['light', 'dark', 'system'];
-const UNITS = CONFIG.validUnits ?? ['c', 'f'];
+const THEMES = CONFIG.validThemes ?? ["light", "dark", "system"];
+const UNITS = CONFIG.validUnits ?? ["c", "f"];
+
+const CACHE_PLACE_KEY = K.place;
 
 // ==========================================
 // STORAGE
@@ -65,41 +61,41 @@ const store = {
     } catch {
       return false;
     }
-  },
+  }
 };
 
 // ==========================================
-// VALIDATION AND SECURITY
+// VALIDATION
 // ==========================================
 
 function escapeHTML(value) {
-  return String(value ?? '').replace(/[&<>"']/g, char => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;',
+  return String(value ?? "").replace(/[&<>"']/g, char => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
   })[char]);
+}
+
+function isValidNumber(value) {
+  return value !== null &&
+    value !== undefined &&
+    value !== "" &&
+    Number.isFinite(Number(value));
 }
 
 function isValidPlace(place) {
   return Boolean(
     place &&
-    typeof place.name === 'string' &&
+    typeof place.name === "string" &&
     place.name.trim() &&
-    Number.isFinite(place.latitude) &&
-    Math.abs(place.latitude) <= 90 &&
-    Number.isFinite(place.longitude) &&
-    Math.abs(place.longitude) <= 180
-  );
-}
-
-function isValidWeather(data) {
-  return Boolean(
-    data &&
-    data.current &&
-    data.today &&
-    typeof data.current === 'object'
+    isValidNumber(place.latitude) &&
+    isValidNumber(place.longitude) &&
+    Number(place.latitude) >= -90 &&
+    Number(place.latitude) <= 90 &&
+    Number(place.longitude) >= -180 &&
+    Number(place.longitude) <= 180
   );
 }
 
@@ -107,8 +103,12 @@ function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
+function safeNumber(value) {
+  return isValidNumber(value) ? Number(value) : null;
+}
+
 // ==========================================
-// APPLICATION STATE
+// STATE
 // ==========================================
 
 const state = {
@@ -128,30 +128,36 @@ const state = {
   ),
 
   requestId: 0,
+  searchId: 0,
+
   controller: null,
   loadingKey: null,
+
   clockTimer: null,
+  searchTimer: null,
+
+  suggestions: [],
+  activeIndex: -1
 };
 
 let retryFn = null;
 
 let searchController = null;
-let searchTimer = null;
-let suggestions = [];
-let activeIndex = -1;
 
 // ==========================================
 // THEME MANAGEMENT
 // ==========================================
 
 const systemDark = window.matchMedia?.(
-  '(prefers-color-scheme: dark)'
+  "(prefers-color-scheme: dark)"
 );
 
 function resolveTheme(theme) {
-  return theme === 'system'
-    ? systemDark?.matches ? 'dark' : 'light'
-    : theme;
+  if (theme === "system") {
+    return systemDark?.matches ? "dark" : "light";
+  }
+
+  return theme;
 }
 
 function applyTheme(theme) {
@@ -159,23 +165,21 @@ function applyTheme(theme) {
 
   document.documentElement.dataset.theme = actual;
 
-  $('themeBtn').setAttribute(
-    'aria-pressed',
-    String(actual === 'dark')
+  $("themeBtn").setAttribute(
+    "aria-pressed",
+    String(actual === "dark")
   );
 }
 
 function toggleTheme() {
-  const next =
-    resolveTheme(state.theme) === 'dark'
-      ? 'light'
-      : 'dark';
+  state.theme =
+    resolveTheme(state.theme) === "dark"
+      ? "light"
+      : "dark";
 
-  state.theme = next;
+  applyTheme(state.theme);
 
-  applyTheme(next);
-
-  store.set(K.theme, next);
+  store.set(K.theme, state.theme);
 }
 
 // ==========================================
@@ -183,17 +187,18 @@ function toggleTheme() {
 // ==========================================
 
 function showError(message, retry = null) {
-  $('alertMsg').textContent = message;
+  $("alertMsg").textContent = message;
 
   retryFn = retry;
 
-  $('alertRetry').hidden = !retry;
+  $("alertRetry").hidden = !retry;
 
-  $('alert').hidden = false;
+  $("alert").hidden = false;
 }
 
 function hideError() {
-  $('alert').hidden = true;
+  $("alert").hidden = true;
+
   retryFn = null;
 }
 
@@ -202,23 +207,154 @@ function hideError() {
 // ==========================================
 
 function setLoading(loading) {
-  const main = $('main');
+  const main = $("main");
 
-  main.classList.toggle('is-loading', loading);
+  main.classList.toggle("is-loading", loading);
 
-  main.setAttribute('aria-busy', String(loading));
+  main.setAttribute(
+    "aria-busy",
+    String(loading)
+  );
 
   if (loading && !state.data) {
-    $('hourly').innerHTML = Array.from(
+    $("hourly").innerHTML = Array.from(
       { length: 8 },
       () => '<div class="hour skel-box"></div>'
-    ).join('');
+    ).join("");
 
-    $('daily').innerHTML = Array.from(
+    $("daily").innerHTML = Array.from(
       { length: 7 },
       () => '<li class="day skel-box"></li>'
-    ).join('');
+    ).join("");
   }
+}
+
+// ==========================================
+// WEATHER DATA NORMALIZATION
+// ==========================================
+
+function normalizeWeather(raw) {
+  if (!raw?.current || !raw?.hourly || !raw?.daily) {
+    throw new Error("Incomplete weather data received.");
+  }
+
+  const current = raw.current;
+  const hourly = raw.hourly;
+  const daily = raw.daily;
+
+  const todayIndex = Math.max(
+    0,
+    daily.time?.findIndex(date =>
+      date === current.time?.slice(0, 10)
+    ) ?? 0
+  );
+
+  const getDaily = (key, index = todayIndex) =>
+    daily[key]?.[index] ?? null;
+
+  const normalizedHourly = (hourly.time || []).map(
+    (time, index) => ({
+      time,
+
+      temp: safeNumber(hourly.temperature_2m?.[index]),
+
+      humidity: safeNumber(
+        hourly.relative_humidity_2m?.[index]
+      ),
+
+      rain: safeNumber(
+        hourly.precipitation_probability?.[index]
+      ),
+
+      code: hourly.weather_code?.[index],
+
+      wind: safeNumber(
+        hourly.wind_speed_10m?.[index]
+      )
+    })
+  );
+
+  const now = new Date(current.time).getTime();
+
+  let nextHourIndex = normalizedHourly.findIndex(hour =>
+    new Date(hour.time).getTime() >= now
+  );
+
+  if (nextHourIndex < 0) {
+    nextHourIndex = 0;
+  }
+
+  const today = {
+    date: getDaily("time"),
+    max: safeNumber(getDaily("temperature_2m_max")),
+    min: safeNumber(getDaily("temperature_2m_min")),
+    sunrise: getDaily("sunrise"),
+    sunset: getDaily("sunset"),
+    uv: safeNumber(getDaily("uv_index_max"))
+  };
+
+  const dailyForecast = (daily.time || []).map(
+    (date, index) => ({
+      date,
+
+      min: safeNumber(
+        daily.temperature_2m_min?.[index]
+      ),
+
+      max: safeNumber(
+        daily.temperature_2m_max?.[index]
+      ),
+
+      code: daily.weather_code?.[index],
+
+      uv: safeNumber(
+        daily.uv_index_max?.[index]
+      ),
+
+      rain: safeNumber(
+        daily.precipitation_probability_max?.[index]
+      )
+    })
+  );
+
+  return {
+    timezone: raw.timezone || "auto",
+
+    current: {
+      temp: safeNumber(current.temperature_2m),
+
+      feels: safeNumber(current.apparent_temperature),
+
+      humidity: safeNumber(current.relative_humidity_2m),
+
+      wind: safeNumber(current.wind_speed_10m),
+
+      windDir: safeNumber(current.wind_direction_10m),
+
+      uv: today.uv,
+
+      visibility: null,
+
+      pressure: safeNumber(current.pressure_msl),
+
+      precipitation: safeNumber(current.precipitation),
+
+      cloud: safeNumber(current.cloud_cover),
+
+      code: current.weather_code,
+
+      isDay: Boolean(current.is_day)
+    },
+
+    today,
+
+    hourly: normalizedHourly.slice(
+      nextHourIndex,
+      nextHourIndex + 24
+    ),
+
+    daily: dailyForecast
+  };
 }
 
 // ==========================================
@@ -227,12 +363,13 @@ function setLoading(loading) {
 
 async function loadPlace(place) {
   if (!isValidPlace(place)) {
-    showError('Please select a valid city.');
+    showError("Please select a valid city.");
     return;
   }
 
   const key =
-    `${place.latitude.toFixed(4)},${place.longitude.toFixed(4)}`;
+    `${Number(place.latitude).toFixed(4)},` +
+    `${Number(place.longitude).toFixed(4)}`;
 
   if (
     key === state.loadingKey &&
@@ -256,36 +393,41 @@ async function loadPlace(place) {
   setLoading(true);
 
   try {
-    const data = await getWeather(
-      place,
-      controller.signal
+    // getWeather expects latitude and longitude.
+    const raw = await getWeather(
+      Number(place.latitude),
+      Number(place.longitude)
     );
 
-    if (requestId !== state.requestId) {
+    if (
+      controller.signal.aborted ||
+      requestId !== state.requestId
+    ) {
       return;
     }
 
-    if (!isValidWeather(data)) {
-      throw new Error('Weather service returned invalid data.');
-    }
+    const data = normalizeWeather(raw);
 
     state.place = place;
     state.data = data;
 
-    store.set(K.place, JSON.stringify(place));
+    store.set(
+      CACHE_PLACE_KEY,
+      JSON.stringify(place)
+    );
 
     render();
 
   } catch (error) {
     if (
-      error.name === 'AbortError' ||
+      controller.signal.aborted ||
       requestId !== state.requestId
     ) {
       return;
     }
 
     showError(
-      error.message || 'Unable to load weather information.',
+      error.message || "Unable to load weather information.",
       () => loadPlace(place)
     );
 
@@ -300,36 +442,49 @@ async function loadPlace(place) {
 }
 
 // ==========================================
+// WEATHER ICON
+// ==========================================
+
+function weatherIcon(code) {
+  const result = describe(code);
+
+  // WMO icon markup must come from trusted config data.
+  const markup = result.icon || icon(code);
+
+  return typeof markup === "string"
+    ? markup
+    : "";
+}
+
+// ==========================================
 // HERO SECTION
 // ==========================================
 
 function renderHero({ data, place, unit }) {
   const current = data.current;
 
-  const weather = describe(
-    current.code,
-    current.isDay
-  );
+  const weather = describe(current.code);
 
-  $('place').textContent = [
+  $("place").textContent = [
     place.name,
-    place.country,
-  ].filter(Boolean).join(', ');
+    place.country
+  ].filter(Boolean).join(", ");
 
-  $('hero').dataset.sky = weather.sky;
+  $("hero").dataset.sky = weather.type || "cloudy";
 
-  $('hero').dataset.night = String(!current.isDay);
+  $("hero").dataset.night = String(!current.isDay);
 
-  $('heroIcon').innerHTML = weather.icon;
+  $("heroIcon").innerHTML = weatherIcon(current.code);
 
-  $('temp').textContent = fmtTemp(current.temp, unit);
+  $("temp").textContent = fmtTemp(current.temp, unit);
 
-  $('cond').textContent = weather.label;
+  $("cond").textContent =
+    weather.description || "Unknown weather";
 
-  $('feels').textContent =
+  $("feels").textContent =
     `Feels like ${fmtTemp(current.feels, unit)}`;
 
-  $('hilo').textContent =
+  $("hilo").textContent =
     `H: ${fmtTemp(data.today.max, unit)}  L: ${fmtTemp(data.today.min, unit)}`;
 
   document.title =
@@ -340,89 +495,79 @@ function renderHero({ data, place, unit }) {
 // WEATHER HIGHLIGHTS
 // ==========================================
 
-function renderHighlights({ data, unit }) {
+function renderHighlights({ data }) {
   const current = data.current;
-
-  const dash = '—';
+  const dash = "—";
 
   // Humidity
-  $('humidity').textContent =
+  $("humidity").textContent =
     current.humidity ?? dash;
 
-  $('humidityBar').style.width =
+  $("humidityBar").style.width =
     `${clamp(current.humidity ?? 0, 0, 100)}%`;
 
-  $('humidityNote').textContent =
+  $("humidityNote").textContent =
     current.humidity == null
       ? dash
       : current.humidity < 30
-        ? 'Dry air'
+        ? "Dry air"
         : current.humidity > 70
-          ? 'Humid'
-          : 'Comfortable';
+          ? "Humid"
+          : "Comfortable";
 
   // Wind
-  const wind = fmtWind(current.wind, unit);
+  $("wind").textContent =
+    current.wind == null
+      ? dash
+      : fmtWind(current.wind);
 
-  $('wind').textContent = wind.v;
-  $('windUnit').textContent = wind.u;
+  $("windUnit").textContent =
+    current.wind == null ? "" : "km/h";
 
-  $('windDir').textContent =
+  $("windDir").textContent =
     current.windDir == null
       ? dash
       : `From ${compass(current.windDir)} (${Math.round(current.windDir)}°)`;
 
-  $('windArrow').style.transform =
+  $("windArrow").style.transform =
     `rotate(${(current.windDir ?? 0) + 180}deg)`;
 
   // UV
-  $('uv').textContent =
+  $("uv").textContent =
     current.uv == null ? dash : current.uv.toFixed(1);
 
-  $('uvBar').style.width =
+  $("uvBar").style.width =
     `${clamp((current.uv ?? 0) / 11 * 100, 0, 100)}%`;
 
-  $('uvNote').textContent = uvLabel(current.uv);
+  $("uvNote").textContent = uvLabel(current.uv);
 
   // Visibility
-  const visibility = fmtVisibility(
-    current.visibility,
-    unit
-  );
-
-  $('vis').textContent = visibility.v;
-  $('visUnit').textContent = visibility.u;
-
-  $('visNote').textContent =
-    current.visibility == null
-      ? dash
-      : current.visibility >= 10000
-        ? 'Clear view'
-        : current.visibility >= 4000
-          ? 'Hazy'
-          : 'Poor visibility';
+  $("vis").textContent = dash;
+  $("visUnit").textContent = "";
+  $("visNote").textContent =
+    "Not available from current API request";
 
   // Pressure
-  $('pressure').textContent =
+  $("pressure").textContent =
     current.pressure == null
       ? dash
       : Math.round(current.pressure);
 
-  $('pressureNote').textContent =
+  $("pressureNote").textContent =
     current.pressure == null
       ? dash
       : current.pressure < 1000
-        ? 'Low'
+        ? "Low"
         : current.pressure > 1020
-          ? 'High'
-          : 'Normal';
+          ? "High"
+          : "Normal";
 
-  // Sun information
-  $('sunrise').textContent =
-    fmtClock(data.today.sunrise, true);
+  // Sunrise and sunset
+  $("sunrise").textContent =
+    fmtClock(data.today.sunrise);
 
-  $('sunset').textContent =
-    fmtClock(data.today.sunset, true);
+  $("sunset").textContent =
+    fmtClock(data.today.sunset);
 }
 
 // ==========================================
@@ -430,32 +575,29 @@ function renderHighlights({ data, unit }) {
 // ==========================================
 
 function renderHourly({ data, unit }) {
-  const hourly = Array.isArray(data.hourly)
-    ? data.hourly
-    : [];
+  const hourly = data.hourly || [];
 
-  $('hourly').innerHTML = hourly.map(
+  $("hourly").innerHTML = hourly.map(
     (hour, index) => {
 
-      const weather = describe(
-        hour.code,
-        hour.isDay
-      );
+      const weather = describe(hour.code);
 
       const rain =
-        Number.isFinite(hour.rain) && hour.rain > 0
-          ? `${hour.rain}%`
-          : '&nbsp;';
+        hour.rain != null
+          ? `${Math.round(hour.rain)}%`
+          : "&nbsp;";
 
       return `
-        <div class="hour ${index === 0 ? 'now' : ''}"
-             title="${escapeHTML(weather.label)}">
+        <div
+          class="hour ${index === 0 ? "now" : ""}"
+          title="${escapeHTML(weather.description)}"
+        >
 
           <span class="h-time">
-            ${index === 0 ? 'Now' : fmtClock(hour.time)}
+            ${index === 0 ? "Now" : fmtClock(hour.time)}
           </span>
 
-          ${weather.icon}
+          ${weatherIcon(hour.code)}
 
           <strong>
             ${fmtTemp(hour.temp, unit)}
@@ -468,9 +610,9 @@ function renderHourly({ data, unit }) {
         </div>
       `;
     }
-  ).join('');
+  ).join("");
 
-  $('hourly').scrollLeft = 0;
+  $("hourly").scrollLeft = 0;
 }
 
 // ==========================================
@@ -478,9 +620,7 @@ function renderHourly({ data, unit }) {
 // ==========================================
 
 function renderDaily({ data, unit }) {
-  const daily = Array.isArray(data.daily)
-    ? data.daily
-    : [];
+  const daily = data.daily || [];
 
   const temperatures = daily
     .flatMap(day => [day.min, day.max])
@@ -496,10 +636,10 @@ function renderDaily({ data, unit }) {
 
   const range = Math.max(1, highest - lowest);
 
-  $('daily').innerHTML = daily.map(
+  $("daily").innerHTML = daily.map(
     (day, index) => {
 
-      const weather = describe(day.code, true);
+      const weather = describe(day.code);
 
       const validRange =
         Number.isFinite(day.min) &&
@@ -526,7 +666,7 @@ function renderDaily({ data, unit }) {
 
           <div class="d-name">
             <strong>
-              ${escapeHTML(dayName(day.date, index))}
+              ${index === 0 ? "Today" : escapeHTML(dayName(day.date))}
             </strong>
 
             <small>
@@ -534,10 +674,10 @@ function renderDaily({ data, unit }) {
             </small>
           </div>
 
-          ${weather.icon}
+          ${weatherIcon(day.code)}
 
           <span class="d-cond">
-            ${escapeHTML(weather.label)}
+            ${escapeHTML(weather.description)}
           </span>
 
           <span class="d-min">
@@ -555,7 +695,7 @@ function renderDaily({ data, unit }) {
         </li>
       `;
     }
-  ).join('');
+  ).join("");
 }
 
 // ==========================================
@@ -563,9 +703,7 @@ function renderDaily({ data, unit }) {
 // ==========================================
 
 function render() {
-  if (!state.data || !state.place) {
-    return;
-  }
+  if (!state.data || !state.place) return;
 
   renderHero(state);
   renderHighlights(state);
@@ -585,36 +723,25 @@ function tickClock() {
   try {
     const timezone = state.data.timezone;
 
-    if (!timezone) {
-      throw new Error('Timezone unavailable');
-    }
-
     const now = new Date();
 
-    const date = now.toLocaleDateString(
-      'en-US',
-      {
-        weekday: 'long',
-        month: 'long',
-        day: 'numeric',
-        timeZone: timezone,
-      }
-    );
+    const date = now.toLocaleDateString("en-US", {
+      weekday: "long",
+      month: "long",
+      day: "numeric",
+      timeZone: timezone
+    });
 
-    const time = now.toLocaleTimeString(
-      'en-US',
-      {
-        hour: 'numeric',
-        minute: '2-digit',
-        timeZone: timezone,
-      }
-    );
+    const time = now.toLocaleTimeString("en-US", {
+      hour: "numeric",
+      minute: "2-digit",
+      timeZone: timezone
+    });
 
-    $('datetime').textContent = `${date} · ${time}`;
+    $("datetime").textContent = `${date} · ${time}`;
 
   } catch {
-    $('datetime').textContent =
-      state.data.localTime?.slice(0, 10) ?? '';
+    $("datetime").textContent = "";
   }
 }
 
@@ -631,16 +758,13 @@ function startClock() {
   }
 }
 
-document.addEventListener(
-  'visibilitychange',
-  () => {
-    if (document.hidden) {
-      clearInterval(state.clockTimer);
-    } else if (state.data) {
-      startClock();
-    }
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearInterval(state.clockTimer);
+  } else if (state.data) {
+    startClock();
   }
-);
+});
 
 // ==========================================
 // TEMPERATURE UNIT
@@ -653,18 +777,16 @@ function setUnit(unit) {
 
   store.set(K.unit, unit);
 
-  document.querySelectorAll('.seg-btn').forEach(
-    button => {
-      const active = button.dataset.unit === unit;
+  document.querySelectorAll(".seg-btn").forEach(button => {
+    const active = button.dataset.unit === unit;
 
-      button.classList.toggle('active', active);
+    button.classList.toggle("active", active);
 
-      button.setAttribute(
-        'aria-pressed',
-        String(active)
-      );
-    }
-  );
+    button.setAttribute(
+      "aria-pressed",
+      String(active)
+    );
+  });
 
   render();
 }
@@ -676,27 +798,29 @@ function setUnit(unit) {
 function useMyLocation() {
   if (!navigator.geolocation) {
     showError(
-      'Your browser does not support location services.'
+      "Your browser does not support location services."
     );
 
     return;
   }
 
-  const button = $('locBtn');
+  const button = $("locBtn");
 
-  if (button.classList.contains('busy')) return;
+  if (button.classList.contains("busy")) return;
 
-  button.classList.add('busy');
+  button.classList.add("busy");
 
   navigator.geolocation.getCurrentPosition(
 
     async position => {
       try {
-        const latitude =
-          Number(position.coords.latitude.toFixed(4));
+        const latitude = Number(
+          position.coords.latitude.toFixed(4)
+        );
 
-        const longitude =
-          Number(position.coords.longitude.toFixed(4));
+        const longitude = Number(
+          position.coords.longitude.toFixed(4)
+        );
 
         let place;
 
@@ -707,27 +831,27 @@ function useMyLocation() {
           );
         } catch {
           place = {
-            name: 'My location',
-            country: '',
+            name: "My location",
+            country: "",
             latitude,
-            longitude,
+            longitude
           };
         }
 
         await loadPlace(place);
 
       } finally {
-        button.classList.remove('busy');
+        button.classList.remove("busy");
       }
     },
 
     error => {
-      button.classList.remove('busy');
+      button.classList.remove("busy");
 
       const messages = {
-        1: 'Location permission denied. Check your browser settings.',
-        2: 'Your location could not be determined.',
-        3: 'Location request timed out. Please try again.',
+        1: "Location permission denied. Check your browser settings.",
+        2: "Your location could not be determined.",
+        3: "Location request timed out. Please try again."
       };
 
       showError(
@@ -739,7 +863,7 @@ function useMyLocation() {
     {
       enableHighAccuracy: false,
       timeout: 10000,
-      maximumAge: 300000,
+      maximumAge: 300000
     }
   );
 }
@@ -748,41 +872,39 @@ function useMyLocation() {
 // SEARCH ELEMENTS
 // ==========================================
 
-const list = $('suggestions');
-const input = $('searchInput');
+const input = $("searchInput");
+const list = $("suggestions");
 
 // ==========================================
-// CLOSE SEARCH SUGGESTIONS
+// CLOSE SUGGESTIONS
 // ==========================================
 
 function closeList() {
   list.hidden = true;
 
-  activeIndex = -1;
+  state.activeIndex = -1;
+  state.suggestions = [];
 
-  input.setAttribute('aria-expanded', 'false');
+  input.setAttribute("aria-expanded", "false");
 
-  input.removeAttribute('aria-activedescendant');
-
-  suggestions = [];
+  input.removeAttribute("aria-activedescendant");
 }
 
 // ==========================================
-// DISPLAY SEARCH RESULTS
+// RENDER SUGGESTIONS
 // ==========================================
 
 function renderList(items, emptyMessage) {
-  suggestions = items;
-
-  activeIndex = -1;
+  state.suggestions = items;
+  state.activeIndex = -1;
 
   list.innerHTML = items.length
     ? items.map((place, index) => {
 
         const location = [
-          place.region,
-          place.country,
-        ].filter(Boolean).join(', ');
+          place.admin1,
+          place.country
+        ].filter(Boolean).join(", ");
 
         return `
           <li
@@ -795,12 +917,12 @@ function renderList(items, emptyMessage) {
             <span>${escapeHTML(location)}</span>
           </li>
         `;
-      }).join('')
+      }).join("")
     : `<li class="empty">${escapeHTML(emptyMessage)}</li>`;
 
   list.hidden = false;
 
-  input.setAttribute('aria-expanded', 'true');
+  input.setAttribute("aria-expanded", "true");
 }
 
 // ==========================================
@@ -810,11 +932,13 @@ function renderList(items, emptyMessage) {
 function choose(place) {
   if (!isValidPlace(place)) return;
 
-  clearTimeout(searchTimer);
+  clearTimeout(state.searchTimer);
 
   searchController?.abort();
 
-  input.value = '';
+  state.searchId++;
+
+  input.value = "";
 
   closeList();
 
@@ -824,36 +948,36 @@ function choose(place) {
 }
 
 // ==========================================
-// KEYBOARD HIGHLIGHT
+// KEYBOARD NAVIGATION
 // ==========================================
 
 function highlight() {
-  const items = list.querySelectorAll('li[data-i]');
+  const items = list.querySelectorAll("li[data-i]");
 
   items.forEach((item, index) => {
-    const active = index === activeIndex;
+    const active = index === state.activeIndex;
 
-    item.classList.toggle('active', active);
+    item.classList.toggle("active", active);
 
     item.setAttribute(
-      'aria-selected',
+      "aria-selected",
       String(active)
     );
   });
 
-  const activeItem = items[activeIndex];
+  const activeItem = items[state.activeIndex];
 
   if (activeItem) {
     activeItem.scrollIntoView({
-      block: 'nearest',
+      block: "nearest"
     });
 
     input.setAttribute(
-      'aria-activedescendant',
+      "aria-activedescendant",
       activeItem.id
     );
   } else {
-    input.removeAttribute('aria-activedescendant');
+    input.removeAttribute("aria-activedescendant");
   }
 }
 
@@ -861,51 +985,47 @@ function highlight() {
 // CITY SEARCH
 // ==========================================
 
-async function runSearch(
-  query,
-  { pickFirst = false } = {}
-) {
+async function runSearch(query, { pickFirst = false } = {}) {
   searchController?.abort();
 
   const controller = new AbortController();
 
   searchController = controller;
 
+  const searchId = ++state.searchId;
+
   try {
-    const results = await searchCities(
-      query.trim(),
-      controller.signal
-    );
+    // searchCities accepts only the query in weather.js.
+    const results = await searchCities(query.trim());
 
-    if (controller !== searchController) return;
-
-    if (input.value.trim().length < MIN_QUERY && !pickFirst) {
+    if (
+      controller.signal.aborted ||
+      searchId !== state.searchId
+    ) {
       return;
     }
 
     if (pickFirst) {
       if (!results.length) {
-        showError(
-          `No city found for "${query.trim()}".`
-        );
-
+        showError(`No city found for "${query.trim()}".`);
         return;
       }
 
       choose(results[0]);
-
       return;
     }
 
-    renderList(results, 'No matching cities');
+    if (input.value.trim().length < MIN_QUERY) return;
+
+    renderList(results, "No matching cities");
 
   } catch (error) {
     if (
-      error.name !== 'AbortError' &&
-      controller === searchController
+      !controller.signal.aborted &&
+      searchId === state.searchId
     ) {
       showError(
-        error.message || 'City search failed.'
+        error.message || "City search failed."
       );
     }
   }
@@ -915,34 +1035,33 @@ async function runSearch(
 // SEARCH ACCESSIBILITY
 // ==========================================
 
-input.setAttribute('role', 'combobox');
+input.setAttribute("role", "combobox");
+input.setAttribute("aria-autocomplete", "list");
+input.setAttribute("aria-expanded", "false");
+input.setAttribute("aria-controls", "suggestions");
 
-input.setAttribute('aria-autocomplete', 'list');
-
-input.setAttribute('aria-expanded', 'false');
-
-input.setAttribute('aria-controls', 'suggestions');
-
-list.setAttribute('role', 'listbox');
+list.setAttribute("role", "listbox");
 
 // ==========================================
 // SEARCH INPUT
 // ==========================================
 
-input.addEventListener('input', () => {
-  clearTimeout(searchTimer);
+input.addEventListener("input", () => {
+  clearTimeout(state.searchTimer);
 
   const query = input.value.trim();
 
   if (query.length < MIN_QUERY) {
     searchController?.abort();
 
+    state.searchId++;
+
     closeList();
 
     return;
   }
 
-  searchTimer = setTimeout(
+  state.searchTimer = setTimeout(
     () => runSearch(query),
     DEBOUNCE_DELAY
   );
@@ -952,50 +1071,54 @@ input.addEventListener('input', () => {
 // SEARCH KEYBOARD CONTROLS
 // ==========================================
 
-input.addEventListener('keydown', event => {
-  const count = suggestions.length;
+input.addEventListener("keydown", event => {
+  const count = state.suggestions.length;
 
   if (
-    event.key === 'ArrowDown' &&
+    event.key === "ArrowDown" &&
     !list.hidden &&
     count
   ) {
     event.preventDefault();
 
-    activeIndex = (activeIndex + 1) % count;
+    state.activeIndex =
+      (state.activeIndex + 1) % count;
 
     highlight();
   }
 
   else if (
-    event.key === 'ArrowUp' &&
+    event.key === "ArrowUp" &&
     !list.hidden &&
     count
   ) {
     event.preventDefault();
 
-    activeIndex =
-      (activeIndex - 1 + count) % count;
+    state.activeIndex =
+      (state.activeIndex - 1 + count) % count;
 
     highlight();
   }
 
-  else if (event.key === 'Escape') {
+  else if (event.key === "Escape") {
     closeList();
   }
 
-  else if (event.key === 'Enter') {
+  else if (event.key === "Enter") {
     event.preventDefault();
 
-    clearTimeout(searchTimer);
+    clearTimeout(state.searchTimer);
 
-    if (activeIndex >= 0 && suggestions[activeIndex]) {
-      choose(suggestions[activeIndex]);
+    if (
+      state.activeIndex >= 0 &&
+      state.suggestions[state.activeIndex]
+    ) {
+      choose(state.suggestions[state.activeIndex]);
     }
 
     else if (input.value.trim().length >= MIN_QUERY) {
       runSearch(input.value, {
-        pickFirst: true,
+        pickFirst: true
       });
     }
 
@@ -1011,24 +1134,24 @@ input.addEventListener('keydown', event => {
 // SEARCH RESULT CLICK
 // ==========================================
 
-list.addEventListener('click', event => {
-  const item = event.target.closest('li[data-i]');
+list.addEventListener("click", event => {
+  const item = event.target.closest("li[data-i]");
 
   if (!item) return;
 
-  const place = suggestions[Number(item.dataset.i)];
+  const place = state.suggestions[
+    Number(item.dataset.i)
+  ];
 
-  if (place) {
-    choose(place);
-  }
+  if (place) choose(place);
 });
 
 // ==========================================
 // OUTSIDE CLICK
 // ==========================================
 
-document.addEventListener('click', event => {
-  if (!$('searchWrap').contains(event.target)) {
+document.addEventListener("click", event => {
+  if (!$("searchWrap").contains(event.target)) {
     closeList();
   }
 });
@@ -1040,36 +1163,34 @@ document.addEventListener('click', event => {
 function init() {
   applyTheme(state.theme);
 
-  systemDark?.addEventListener('change', () => {
-    if (state.theme === 'system') {
-      applyTheme('system');
+  systemDark?.addEventListener("change", () => {
+    if (state.theme === "system") {
+      applyTheme("system");
     }
   });
 
-  $('themeBtn').addEventListener(
-    'click',
+  $("themeBtn").addEventListener(
+    "click",
     toggleTheme
   );
 
-  $('locBtn').addEventListener(
-    'click',
+  $("locBtn").addEventListener(
+    "click",
     useMyLocation
   );
 
-  document.querySelectorAll('.seg-btn').forEach(
-    button => {
-      button.addEventListener('click', () => {
-        setUnit(button.dataset.unit);
-      });
-    }
-  );
+  document.querySelectorAll(".seg-btn").forEach(button => {
+    button.addEventListener("click", () => {
+      setUnit(button.dataset.unit);
+    });
+  });
 
-  $('alertClose').addEventListener(
-    'click',
+  $("alertClose").addEventListener(
+    "click",
     hideError
   );
 
-  $('alertRetry').addEventListener('click', () => {
+  $("alertRetry").addEventListener("click", () => {
     const retry = retryFn;
 
     hideError();
@@ -1077,9 +1198,7 @@ function init() {
     retry?.();
   });
 
-  $('alert').setAttribute('role', 'alert');
-
-  $('heroIcon').innerHTML = icon('clear', true);
+  $("alert").setAttribute("role", "alert");
 
   setUnit(state.unit);
 
