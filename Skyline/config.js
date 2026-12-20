@@ -1,18 +1,29 @@
 
 import { CONFIG, WMO } from "./config.js";
 
+// ==========================================
+// CONSTANTS
+// ==========================================
+
 const CACHE = new Map();
+const PENDING_REQUESTS = new Map();
+
 const CACHE_LIMIT = 30;
 const CACHE_TIME = 10 * 60 * 1000;
+const GEOCODE_CACHE_TIME = 60 * 60 * 1000;
 const REQUEST_TIMEOUT = 15000;
 
-const pendingRequests = new Map();
+// ==========================================
+// VALIDATION HELPERS
+// ==========================================
 
 function isValidNumber(value) {
-  return value !== null &&
+  return (
+    value !== null &&
     value !== undefined &&
     value !== "" &&
-    Number.isFinite(Number(value));
+    Number.isFinite(Number(value))
+  );
 }
 
 function cleanText(value) {
@@ -22,6 +33,25 @@ function cleanText(value) {
 function makeCacheKey(key) {
   return cleanText(key).toLowerCase();
 }
+
+function validateCoordinates(latitude, longitude) {
+  if (!isValidNumber(latitude) || !isValidNumber(longitude)) {
+    throw new Error("Invalid location coordinates.");
+  }
+
+  const lat = Number(latitude);
+  const lon = Number(longitude);
+
+  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+    throw new Error("Coordinates are outside valid limits.");
+  }
+
+  return { lat, lon };
+}
+
+// ==========================================
+// CACHE MANAGEMENT
+// ==========================================
 
 function getCache(key) {
   const item = CACHE.get(key);
@@ -33,6 +63,7 @@ function getCache(key) {
     return null;
   }
 
+  // Refresh LRU position
   CACHE.delete(key);
   CACHE.set(key, item);
 
@@ -40,12 +71,11 @@ function getCache(key) {
 }
 
 function setCache(key, data, duration = CACHE_TIME) {
-  if (CACHE.has(key)) {
-    CACHE.delete(key);
-  }
+  CACHE.delete(key);
 
   while (CACHE.size >= CACHE_LIMIT) {
-    CACHE.delete(CACHE.keys().next().value);
+    const oldestKey = CACHE.keys().next().value;
+    CACHE.delete(oldestKey);
   }
 
   CACHE.set(key, {
@@ -54,12 +84,41 @@ function setCache(key, data, duration = CACHE_TIME) {
   });
 }
 
+async function cachedRequest(key, request, duration = CACHE_TIME) {
+  const cached = getCache(key);
+
+  if (cached !== null) {
+    return cached;
+  }
+
+  if (PENDING_REQUESTS.has(key)) {
+    return PENDING_REQUESTS.get(key);
+  }
+
+  const promise = request()
+    .then(data => {
+      setCache(key, data, duration);
+      return data;
+    })
+    .finally(() => {
+      PENDING_REQUESTS.delete(key);
+    });
+
+  PENDING_REQUESTS.set(key, promise);
+
+  return promise;
+}
+
+// ==========================================
+// API REQUEST HANDLER
+// ==========================================
+
 async function getJSON(url, options = {}) {
   const controller = new AbortController();
-  const timeout = setTimeout(
-    () => controller.abort(),
-    REQUEST_TIMEOUT
-  );
+
+  const timeout = setTimeout(() => {
+    controller.abort();
+  }, REQUEST_TIMEOUT);
 
   const externalSignal = options.signal;
 
@@ -87,7 +146,7 @@ async function getJSON(url, options = {}) {
       }
 
       if (response.status >= 500) {
-        throw new Error("Weather service is unavailable.");
+        throw new Error("Weather service is temporarily unavailable.");
       }
 
       throw new Error(`Request failed: ${response.status}`);
@@ -101,7 +160,15 @@ async function getJSON(url, options = {}) {
 
   } catch (error) {
     if (error.name === "AbortError") {
-      throw new Error("Request cancelled or timed out.");
+      throw new Error(
+        externalSignal?.aborted
+          ? "Request cancelled."
+          : "Request timed out. Please try again."
+      );
+    }
+
+    if (error instanceof TypeError) {
+      throw new Error("Network error. Check your internet connection.");
     }
 
     throw error;
@@ -109,37 +176,13 @@ async function getJSON(url, options = {}) {
   } finally {
     clearTimeout(timeout);
 
-    if (externalSignal) {
-      externalSignal.removeEventListener("abort", abortRequest);
-    }
+    externalSignal?.removeEventListener("abort", abortRequest);
   }
 }
 
-async function cachedRequest(key, request, duration = CACHE_TIME) {
-  const cached = getCache(key);
-
-  if (cached !== null) {
-    return cached;
-  }
-
-  if (pendingRequests.has(key)) {
-    return pendingRequests.get(key);
-  }
-
-  const promise = (async () => {
-    try {
-      const data = await request();
-      setCache(key, data, duration);
-      return data;
-    } finally {
-      pendingRequests.delete(key);
-    }
-  })();
-
-  pendingRequests.set(key, promise);
-
-  return promise;
-}
+// ==========================================
+// CITY SEARCH
+// ==========================================
 
 export async function searchCities(query) {
   const search = cleanText(query);
@@ -148,34 +191,36 @@ export async function searchCities(query) {
 
   const key = makeCacheKey(`search:${search}`);
 
-  return cachedRequest(key, async () => {
-    const url = new URL(CONFIG.api.geocoding);
+  return cachedRequest(
+    key,
+    async () => {
+      const url = new URL(CONFIG.api.geocoding);
 
-    url.searchParams.set("name", search);
-    url.searchParams.set("count", "8");
-    url.searchParams.set("language", "en");
-    url.searchParams.set("format", "json");
+      url.searchParams.set("name", search);
+      url.searchParams.set("count", "8");
+      url.searchParams.set("language", "en");
+      url.searchParams.set("format", "json");
 
-    const data = await getJSON(url);
+      const data = await getJSON(url);
 
-    const results = Array.isArray(data.results)
-      ? data.results
-      : [];
-
-    const unique = new Map();
-
-    for (const place of results) {
-      if (
-        !isValidNumber(place.latitude) ||
-        !isValidNumber(place.longitude)
-      ) {
-        continue;
+      if (!Array.isArray(data.results)) {
+        return [];
       }
 
-      const locationKey =
-        `${place.latitude},${place.longitude}`;
+      const unique = new Map();
 
-      if (!unique.has(locationKey)) {
+      for (const place of data.results) {
+        if (
+          !isValidNumber(place.latitude) ||
+          !isValidNumber(place.longitude)
+        ) {
+          continue;
+        }
+
+        const locationKey = `${place.latitude},${place.longitude}`;
+
+        if (unique.has(locationKey)) continue;
+
         unique.set(locationKey, {
           name: place.name || "Unknown",
           country: place.country || "",
@@ -185,62 +230,61 @@ export async function searchCities(query) {
           timezone: place.timezone || "auto"
         });
       }
-    }
 
-    return [...unique.values()];
-  }, 60 * 60 * 1000);
+      return [...unique.values()];
+    },
+    GEOCODE_CACHE_TIME
+  );
 }
 
+// ==========================================
+// REVERSE GEOCODING
+// ==========================================
+
 export async function reverseGeocode(latitude, longitude) {
-  if (!isValidNumber(latitude) || !isValidNumber(longitude)) {
-    throw new Error("Invalid coordinates.");
-  }
-
-  const lat = Number(latitude);
-  const lon = Number(longitude);
-
-  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) {
-    throw new Error("Coordinates are outside valid limits.");
-  }
+  const { lat, lon } = validateCoordinates(latitude, longitude);
 
   const key = makeCacheKey(`reverse:${lat}:${lon}`);
 
-  return cachedRequest(key, async () => {
-    const url = new URL(CONFIG.api.reverseGeocoding);
+  return cachedRequest(
+    key,
+    async () => {
+      const url = new URL(CONFIG.api.reverseGeocoding);
 
-    url.searchParams.set("latitude", lat);
-    url.searchParams.set("longitude", lon);
-    url.searchParams.set("language", "en");
-    url.searchParams.set("format", "json");
+      url.searchParams.set("latitude", lat);
+      url.searchParams.set("longitude", lon);
+      url.searchParams.set("language", "en");
+      url.searchParams.set("format", "json");
 
-    const data = await getJSON(url);
+      const data = await getJSON(url);
 
-    return {
-      name:
-        data.name ||
-        data.address?.city ||
-        data.address?.town ||
-        data.address?.village ||
-        "Unknown location",
+      const address = data.address || {};
 
-      country: data.address?.country || "",
-      latitude: lat,
-      longitude: lon
-    };
-  }, 60 * 60 * 1000);
+      return {
+        name:
+          data.name ||
+          address.city ||
+          address.town ||
+          address.village ||
+          address.municipality ||
+          address.county ||
+          "Unknown location",
+
+        country: address.country || "",
+        latitude: lat,
+        longitude: lon
+      };
+    },
+    GEOCODE_CACHE_TIME
+  );
 }
 
+// ==========================================
+// WEATHER FORECAST
+// ==========================================
+
 export async function getWeather(latitude, longitude) {
-  if (!isValidNumber(latitude) || !isValidNumber(longitude)) {
-    throw new Error("Invalid location coordinates.");
-  }
-
-  const lat = Number(latitude);
-  const lon = Number(longitude);
-
-  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) {
-    throw new Error("Invalid geographic coordinates.");
-  }
+  const { lat, lon } = validateCoordinates(latitude, longitude);
 
   const key = makeCacheKey(`weather:${lat}:${lon}`);
 
@@ -317,11 +361,21 @@ export async function getWeather(latitude, longitude) {
   });
 }
 
+// ==========================================
+// WEATHER DESCRIPTION
+// ==========================================
+
 export function describe(code) {
-  const weatherCode = Number(code);
+  if (!isValidNumber(code)) {
+    return {
+      description: "Unknown weather",
+      icon: "cloud",
+      type: "cloudy"
+    };
+  }
 
   const item = WMO.find(
-    weather => Number(weather.code) === weatherCode
+    weather => Number(weather.code) === Number(code)
   );
 
   return item || {
@@ -331,11 +385,19 @@ export function describe(code) {
   };
 }
 
+// ==========================================
+// TEMPERATURE CONVERSION
+// ==========================================
+
 export function toF(celsius) {
   if (!isValidNumber(celsius)) return null;
 
   return (Number(celsius) * 9 / 5) + 32;
 }
+
+// ==========================================
+// FORMATTING HELPERS
+// ==========================================
 
 export function fmtTemp(value, unit = "C") {
   if (!isValidNumber(value)) return "--";
@@ -355,6 +417,10 @@ export function fmtVisibility(value) {
   return `${(Number(value) / 1000).toFixed(1)} km`;
 }
 
+// ==========================================
+// WIND DIRECTION
+// ==========================================
+
 export function compass(degrees) {
   if (!isValidNumber(degrees)) return "--";
 
@@ -365,10 +431,12 @@ export function compass(degrees) {
 
   const normalized = ((Number(degrees) % 360) + 360) % 360;
 
-  const index = Math.round(normalized / 45) % 8;
-
-  return directions[index];
+  return directions[Math.round(normalized / 45) % 8];
 }
+
+// ==========================================
+// UV INDEX
+// ==========================================
 
 export function uvLabel(value) {
   if (!isValidNumber(value)) return "Unknown";
@@ -383,6 +451,10 @@ export function uvLabel(value) {
 
   return "Extreme";
 }
+
+// ==========================================
+// DATE AND TIME
+// ==========================================
 
 export function fmtClock(value) {
   if (!value) return "--";
@@ -421,6 +493,10 @@ export function shortDate(value) {
     month: "short"
   });
 }
+
+// ==========================================
+// WEATHER ICON
+// ==========================================
 
 export function icon(code) {
   return describe(code).icon || "cloud";
