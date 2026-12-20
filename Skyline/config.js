@@ -30,8 +30,8 @@ function cleanText(value) {
   return String(value ?? "").trim();
 }
 
-function makeCacheKey(key) {
-  return cleanText(key).toLowerCase();
+function makeCacheKey(value) {
+  return cleanText(value).toLowerCase();
 }
 
 function validateCoordinates(latitude, longitude) {
@@ -63,7 +63,7 @@ function getCache(key) {
     return null;
   }
 
-  // Refresh LRU position
+  // Refresh recently used item.
   CACHE.delete(key);
   CACHE.set(key, item);
 
@@ -84,7 +84,11 @@ function setCache(key, data, duration = CACHE_TIME) {
   });
 }
 
-async function cachedRequest(key, request, duration = CACHE_TIME) {
+async function cachedRequest(
+  key,
+  request,
+  duration = CACHE_TIME
+) {
   const cached = getCache(key);
 
   if (cached !== null) {
@@ -95,7 +99,8 @@ async function cachedRequest(key, request, duration = CACHE_TIME) {
     return PENDING_REQUESTS.get(key);
   }
 
-  const promise = request()
+  const promise = Promise.resolve()
+    .then(request)
     .then(data => {
       setCache(key, data, duration);
       return data;
@@ -128,9 +133,11 @@ async function getJSON(url, options = {}) {
     if (externalSignal.aborted) {
       controller.abort();
     } else {
-      externalSignal.addEventListener("abort", abortRequest, {
-        once: true
-      });
+      externalSignal.addEventListener(
+        "abort",
+        abortRequest,
+        { once: true }
+      );
     }
   }
 
@@ -142,20 +149,28 @@ async function getJSON(url, options = {}) {
 
     if (!response.ok) {
       if (response.status === 429) {
-        throw new Error("Too many requests. Try again later.");
+        throw new Error(
+          "Too many requests. Try again later."
+        );
       }
 
       if (response.status >= 500) {
-        throw new Error("Weather service is temporarily unavailable.");
+        throw new Error(
+          "Weather service is temporarily unavailable."
+        );
       }
 
-      throw new Error(`Request failed: ${response.status}`);
+      throw new Error(
+        `Request failed: ${response.status}`
+      );
     }
 
     try {
       return await response.json();
     } catch {
-      throw new Error("Invalid response received from server.");
+      throw new Error(
+        "Invalid response received from server."
+      );
     }
 
   } catch (error) {
@@ -168,7 +183,9 @@ async function getJSON(url, options = {}) {
     }
 
     if (error instanceof TypeError) {
-      throw new Error("Network error. Check your internet connection.");
+      throw new Error(
+        "Network error. Check your internet connection."
+      );
     }
 
     throw error;
@@ -176,7 +193,10 @@ async function getJSON(url, options = {}) {
   } finally {
     clearTimeout(timeout);
 
-    externalSignal?.removeEventListener("abort", abortRequest);
+    externalSignal?.removeEventListener(
+      "abort",
+      abortRequest
+    );
   }
 }
 
@@ -184,7 +204,7 @@ async function getJSON(url, options = {}) {
 // CITY SEARCH
 // ==========================================
 
-export async function searchCities(query) {
+export async function searchCities(query, options = {}) {
   const search = cleanText(query);
 
   if (search.length < 2) return [];
@@ -201,7 +221,7 @@ export async function searchCities(query) {
       url.searchParams.set("language", "en");
       url.searchParams.set("format", "json");
 
-      const data = await getJSON(url);
+      const data = await getJSON(url, options);
 
       if (!Array.isArray(data.results)) {
         return [];
@@ -217,7 +237,8 @@ export async function searchCities(query) {
           continue;
         }
 
-        const locationKey = `${place.latitude},${place.longitude}`;
+        const locationKey =
+          `${place.latitude},${place.longitude}`;
 
         if (unique.has(locationKey)) continue;
 
@@ -241,22 +262,33 @@ export async function searchCities(query) {
 // REVERSE GEOCODING
 // ==========================================
 
-export async function reverseGeocode(latitude, longitude) {
-  const { lat, lon } = validateCoordinates(latitude, longitude);
+export async function reverseGeocode(
+  latitude,
+  longitude,
+  options = {}
+) {
+  const { lat, lon } = validateCoordinates(
+    latitude,
+    longitude
+  );
 
-  const key = makeCacheKey(`reverse:${lat}:${lon}`);
+  const key = makeCacheKey(
+    `reverse:${lat}:${lon}`
+  );
 
   return cachedRequest(
     key,
     async () => {
-      const url = new URL(CONFIG.api.reverseGeocoding);
+      const url = new URL(
+        CONFIG.api.reverseGeocoding
+      );
 
       url.searchParams.set("latitude", lat);
       url.searchParams.set("longitude", lon);
       url.searchParams.set("language", "en");
       url.searchParams.set("format", "json");
 
-      const data = await getJSON(url);
+      const data = await getJSON(url, options);
 
       const address = data.address || {};
 
@@ -283,82 +315,117 @@ export async function reverseGeocode(latitude, longitude) {
 // WEATHER FORECAST
 // ==========================================
 
-export async function getWeather(latitude, longitude) {
-  const { lat, lon } = validateCoordinates(latitude, longitude);
+export async function getWeather(
+  latitude,
+  longitude,
+  options = {}
+) {
+  const { lat, lon } = validateCoordinates(
+    latitude,
+    longitude
+  );
 
-  const key = makeCacheKey(`weather:${lat}:${lon}`);
+  const key = makeCacheKey(
+    `weather:${lat}:${lon}`
+  );
 
-  return cachedRequest(key, async () => {
-    const url = new URL(CONFIG.api.forecast);
+  return cachedRequest(
+    key,
+    async () => {
+      const url = new URL(CONFIG.api.forecast);
 
-    url.searchParams.set("latitude", lat);
-    url.searchParams.set("longitude", lon);
+      url.searchParams.set("latitude", lat);
+      url.searchParams.set("longitude", lon);
 
-    url.searchParams.set(
-      "current",
-      [
-        "temperature_2m",
-        "relative_humidity_2m",
-        "apparent_temperature",
-        "is_day",
-        "precipitation",
-        "weather_code",
-        "cloud_cover",
-        "pressure_msl",
-        "wind_speed_10m",
-        "wind_direction_10m"
-      ].join(",")
-    );
+      url.searchParams.set(
+        "current",
+        [
+          "temperature_2m",
+          "relative_humidity_2m",
+          "apparent_temperature",
+          "is_day",
+          "precipitation",
+          "weather_code",
+          "cloud_cover",
+          "pressure_msl",
+          "wind_speed_10m",
+          "wind_direction_10m"
+        ].join(",")
+      );
 
-    url.searchParams.set(
-      "hourly",
-      [
-        "temperature_2m",
-        "relative_humidity_2m",
-        "precipitation_probability",
-        "weather_code",
-        "wind_speed_10m"
-      ].join(",")
-    );
+      url.searchParams.set(
+        "hourly",
+        [
+          "temperature_2m",
+          "relative_humidity_2m",
+          "precipitation_probability",
+          "weather_code",
+          "wind_speed_10m"
+        ].join(",")
+      );
 
-    url.searchParams.set(
-      "daily",
-      [
-        "weather_code",
-        "temperature_2m_max",
-        "temperature_2m_min",
-        "sunrise",
-        "sunset",
-        "uv_index_max",
-        "precipitation_probability_max"
-      ].join(",")
-    );
+      url.searchParams.set(
+        "daily",
+        [
+          "weather_code",
+          "temperature_2m_max",
+          "temperature_2m_min",
+          "sunrise",
+          "sunset",
+          "uv_index_max",
+          "precipitation_probability_max"
+        ].join(",")
+      );
 
-    url.searchParams.set("timezone", "auto");
-    url.searchParams.set("forecast_days", "7");
+      url.searchParams.set("timezone", "auto");
+      url.searchParams.set("forecast_days", "7");
 
-    const data = await getJSON(url);
+      const data = await getJSON(url, options);
 
-    if (!data.current || !data.hourly || !data.daily) {
-      throw new Error("Incomplete weather data received.");
-    }
-
-    return {
-      latitude: data.latitude,
-      longitude: data.longitude,
-      timezone: data.timezone || "auto",
-
-      current: data.current,
-      hourly: data.hourly,
-      daily: data.daily,
-
-      units: {
-        current: data.current_units || {},
-        hourly: data.hourly_units || {},
-        daily: data.daily_units || {}
+      if (
+        !data ||
+        !data.current ||
+        !data.hourly ||
+        !data.daily
+      ) {
+        throw new Error(
+          "Incomplete weather data received."
+        );
       }
-    };
-  });
+
+      const requiredArrays = [
+        [data.hourly, "time"],
+        [data.hourly, "temperature_2m"],
+        [data.daily, "time"],
+        [data.daily, "temperature_2m_max"],
+        [data.daily, "temperature_2m_min"]
+      ];
+
+      for (const [section, property] of requiredArrays) {
+        if (!Array.isArray(section[property])) {
+          throw new Error(
+            "Invalid weather forecast data received."
+          );
+        }
+      }
+
+      return {
+        latitude: data.latitude,
+        longitude: data.longitude,
+        timezone: data.timezone || "auto",
+
+        current: data.current,
+        hourly: data.hourly,
+        daily: data.daily,
+
+        units: {
+          current: data.current_units || {},
+          hourly: data.hourly_units || {},
+          daily: data.daily_units || {}
+        }
+      };
+    }
+  );
 }
 
 // ==========================================
@@ -402,7 +469,10 @@ export function toF(celsius) {
 export function fmtTemp(value, unit = "C") {
   if (!isValidNumber(value)) return "--";
 
-  return `${Math.round(Number(value))}°${unit}`;
+  const normalizedUnit =
+    String(unit).toUpperCase() === "F" ? "F" : "C";
+
+  return `${Math.round(Number(value))}°${normalizedUnit}`;
 }
 
 export function fmtWind(value) {
@@ -429,9 +499,12 @@ export function compass(degrees) {
     "S", "SW", "W", "NW"
   ];
 
-  const normalized = ((Number(degrees) % 360) + 360) % 360;
+  const normalized =
+    ((Number(degrees) % 360) + 360) % 360;
 
-  return directions[Math.round(normalized / 45) % 8];
+  return directions[
+    Math.round(normalized / 45) % 8
+  ];
 }
 
 // ==========================================
@@ -461,7 +534,9 @@ export function fmtClock(value) {
 
   const date = new Date(value);
 
-  if (Number.isNaN(date.getTime())) return "--";
+  if (Number.isNaN(date.getTime())) {
+    return "--";
+  }
 
   return date.toLocaleTimeString([], {
     hour: "2-digit",
@@ -474,7 +549,9 @@ export function dayName(value) {
 
   const date = new Date(`${value}T12:00:00`);
 
-  if (Number.isNaN(date.getTime())) return "--";
+  if (Number.isNaN(date.getTime())) {
+    return "--";
+  }
 
   return date.toLocaleDateString("en-US", {
     weekday: "long"
@@ -486,7 +563,9 @@ export function shortDate(value) {
 
   const date = new Date(`${value}T12:00:00`);
 
-  if (Number.isNaN(date.getTime())) return "--";
+  if (Number.isNaN(date.getTime())) {
+    return "--";
+  }
 
   return date.toLocaleDateString("en-US", {
     day: "numeric",
